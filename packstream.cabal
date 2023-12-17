@@ -1,0 +1,57 @@
+cabal-version: 1.12
+
+-- This file has been generated from package.yaml by hpack version 0.36.0.
+--
+-- see: https://github.com/sol/hpack
+
+name:           packstream
+version:        0.1.0.0
+synopsis:       Low level protocol similar to messagepack
+description:    Low level protocol used by BOLT protocol
+category:       Database
+homepage:       https://github.com/philippedev101/bolty#readme
+author:         philippedev101
+maintainer:     philippedev101@gmail.com
+copyright:      (c) 2023 philippedev101
+license:        Apache-2.0
+license-file:   LICENSE
+build-type:     Simple
+extra-source-files:
+    readme.md
+    changelog.md
+
+library
+  exposed-modules:
+      Compat.Binary
+      Compat.Prelude
+      Data.PackStream
+      Data.PackStream.Assoc
+      Data.PackStream.Generic
+      Data.PackStream.Get
+      Data.PackStream.Get.Internal
+      Data.PackStream.Integer
+      Data.PackStream.Ps
+      Data.PackStream.Put
+      Data.PackStream.Result
+      Data.PackStream.Tags
+      Data.PackStream.Timestamp
+  other-modules:
+      Paths_packstream
+  hs-source-dirs:
+      src
+  ghc-options: -Wall -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-export-lists -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints
+  build-depends:
+      array
+    , base
+    , binary
+    , bytestring
+    , containers
+    , deepseq
+    , hashable
+    , int-cast
+    , text
+    , text-show
+    , time
+    , unordered-containers
+    , vector
+  default-language: GHC2021

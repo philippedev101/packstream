@@ -1,0 +1,48 @@
+name:                packstream
+version:             0.1.0.0
+synopsis:            Low level protocol similar to messagepack
+description: |-
+  Low level protocol used by BOLT protocol
+homepage:            https://github.com/philippedev101/bolty#readme
+license:             Apache-2.0
+author:              philippedev101
+maintainer:          philippedev101@gmail.com
+copyright:           (c) 2023 philippedev101
+category:            Database
+license-file:        LICENSE
+extra-source-files:
+- readme.md
+- changelog.md
+
+language: GHC2021
+
+dependencies:
+  - base >= 4.7 && < 5
+
+ghc-options:
+- -Wall
+- -Wcompat
+- -Widentities
+- -Wincomplete-record-updates
+- -Wincomplete-uni-patterns
+- -Wmissing-export-lists
+- -Wmissing-home-modules
+- -Wpartial-fields
+- -Wredundant-constraints
+
+library:
+  source-dirs: src
+  dependencies:
+    - base
+    - containers
+    - deepseq
+    - int-cast
+    - binary
+    - array
+    - bytestring
+    - text
+    - vector
+    - hashable
+    - unordered-containers
+    - text-show
+    - time
