@@ -75,7 +75,7 @@ putList' :: Word32 -- ^ number of array elements
 putList' len putter = do
   case () of
     _   | len <= 15     -> putWord8 (TAG_LIST_SHORT .|. fromIntegral len)
-        | len < 0x100   -> putWord8 TAG_LIST_8  >> putWord16be (fromIntegral len)
+        | len < 0x100   -> putWord8 TAG_LIST_8  >> putWord8    (fromIntegral len)
         | len < 0x10000 -> putWord8 TAG_LIST_16 >> putWord16be (fromIntegral len)
         | otherwise     -> putWord8 TAG_LIST_32 >> putWord32be (fromIntegral len)
   putter
@@ -87,7 +87,7 @@ putDictionary p q xs = do
     error "putDictionary: data exceeds 2^32-1 element limit of PackStream"
   else case len' of
     len | len <= 15     -> putWord8 (TAG_DICTIONARY_SHORT .|. fromIntegral len)
-        | len < 0x10000 -> putWord8 TAG_DICTIONARY_8 >> putWord16be (fromIntegral len)
+        | len < 0x100   -> putWord8 TAG_DICTIONARY_8  >> putWord8    (fromIntegral len)
         | len < 0x10000 -> putWord8 TAG_DICTIONARY_16 >> putWord16be (fromIntegral len)
         | otherwise     -> putWord8 TAG_DICTIONARY_32 >> putWord32be (fromIntegral len)
   mapM_ (\(a, b) -> p a >> q b) $ H.toList xs

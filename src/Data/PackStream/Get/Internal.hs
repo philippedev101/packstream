@@ -12,6 +12,7 @@ module Data.PackStream.Get.Internal
 
   , getList, tryList
   , getDictionary, tryDictionary
+  , tryStructure
   ) where
 
 import           Compat.Prelude
@@ -135,6 +136,16 @@ tryDictionary k v tag f cont = case tag of
 -- tryStructure tag f cont = case tag of
 --   TAG_float64 -> f <$> getFloat64be
 --   _           -> cont
+
+{-# INLINE tryStructure #-}
+tryStructure :: Get b -> Word8 -> ((Word8, V.Vector b) -> a) -> Get a -> Get a
+tryStructure g tag f cont = case is_TAG_STRUCTURE tag of
+  Just nfields -> do
+    structTag <- getWord8
+    nfields' <- fromSizeM "tryStructure: data exceeds capacity of Vector" nfields
+    fields <- V.replicateM nfields' g
+    pure $! f (structTag, fields)
+  Nothing -> cont
 
 fromSizeM :: String -> Word32 -> Get Int
 fromSizeM label sz = maybe (fail label) pure (intCastMaybe sz)

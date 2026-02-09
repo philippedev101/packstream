@@ -104,8 +104,8 @@ getPs = do
     tryString     tag PsString $
     tryBytes      tag PsBytes $
     tryList getPs tag PsList $
-    tryDictionary get getPs tag PsDictionary $
-    -- tryStructure                     tag (uncurry PsStructure) $
+    tryDictionary getString getPs tag PsDictionary $
+    tryStructure getPs tag (uncurry PsStructure) $
     fail ("getPs: internal error " ++ show tag) -- should never happen
 
 putPs :: Ps -> Put
@@ -117,8 +117,12 @@ putPs = \case
   PsString     t -> putString t
   PsBytes      b -> putBytes b
   PsList       a -> putList putPs a
-  PsDictionary m -> putDictionary put putPs m
-  -- PsStructure  b r -> putStructure b r
+  PsDictionary m -> putDictionary putString putPs m
+  PsStructure t fs -> do
+    let nfields = V.length fs
+    putWord8 (0xB0 .|. fromIntegral nfields)
+    putWord8 t
+    V.mapM_ putPs fs
 
 -- | This 'Binary' instance encodes\/decodes to\/from PackStream format
 instance Binary Ps where
@@ -300,7 +304,7 @@ instance PackStream a => PackStream (NonEmpty a) where
 
 instance (PackStream v) => PackStream (HashMap.HashMap T.Text v) where
   toPs = PsDictionary . H.map toPs
-  toBinary = putDictionary toBinary toBinary . H.fromList . HashMap.toList
+  toBinary = putDictionary putString toBinary . H.fromList . HashMap.toList
   fromPs = withDictionary "HashMap" (traverse fromPs)
 
 

@@ -225,11 +225,11 @@ instance Binary PSInteger where
 -- encoding is always used.
 putPSInteger :: PSInteger -> Put
 putPSInteger (PSInteger i)
-  | i >= -16 && i <= 127 = putInt8 (fromIntegral i)
-  | -0x80       <= i     = putWord8 TAG_INT_8  >> putInt8     (fromIntegral i)
-  | -0x8000     <= i     = putWord8 TAG_INT_16 >> putInt16be  (fromIntegral i)
-  | -0x80000000 <= i     = putWord8 TAG_INT_32 >> putInt32be  (fromIntegral i)
-  | otherwise            = putWord8 TAG_INT_64 >> putInt64be                i
+  | i >= -16 && i <= 127              = putInt8 (fromIntegral i)
+  | i >= -0x80 && i < 0x80           = putWord8 TAG_INT_8  >> putInt8     (fromIntegral i)
+  | i >= -0x8000 && i < 0x8000       = putWord8 TAG_INT_16 >> putInt16be  (fromIntegral i)
+  | i >= -0x80000000 && i < 0x80000000 = putWord8 TAG_INT_32 >> putInt32be  (fromIntegral i)
+  | otherwise                          = putWord8 TAG_INT_64 >> putInt64be                i
 
 -- | Deserializes 'PSInteger' from PackStream
 --
