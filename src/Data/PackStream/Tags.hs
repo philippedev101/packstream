@@ -116,7 +116,7 @@ pattern TAG_true = 0xC3
 
 -- | Test whether tag is a TINY_INT
 is_TAG_TINY_INT :: Word8 -> Bool
-is_TAG_TINY_INT tag = tag >= 0xF0 && tag <= 0x7F
+is_TAG_TINY_INT tag = tag <= 0x7F || tag >= 0xF0
 {-# INLINE is_TAG_TINY_INT #-}
 
 pattern TAG_INT_8  = 0xC8
