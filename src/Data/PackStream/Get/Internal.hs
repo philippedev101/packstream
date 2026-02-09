@@ -72,8 +72,7 @@ tryBoolean tag f cont = case tag of
 {-# INLINE tryFloat #-}
 tryFloat :: Word8 -> (Double -> a) -> Get a -> Get a
 tryFloat tag f cont = case tag of
-  TAG_Float -> f <$> get
-  -- TAG_Float -> f <$> getFloat64be
+  TAG_Float -> f <$> getFloat64be
   _           -> cont
 
 {-# INLINE tryString #-}

@@ -43,8 +43,7 @@ putInteger64 = put . toPSInteger
 -- putWord64 = put . toPSInteger
 
 putFloat :: Double -> Put
--- putFloat d = putWord8 TAG_Float >> putFloat64be d
-putFloat d = putWord8 TAG_Float >> put d
+putFloat d = putWord8 TAG_Float >> putFloat64be d
 
 putString :: T.Text -> Put
 putString t = do
