@@ -124,8 +124,8 @@ putPs = \case
     putWord8 t
     V.mapM_ putPs fs
 
--- | This 'Binary' instance encodes\/decodes to\/from PackStream format
-instance Binary Ps where
+-- | This 'Persist' instance encodes\/decodes to\/from PackStream format
+instance Persist Ps where
   get = getPs
   put = putPs
 

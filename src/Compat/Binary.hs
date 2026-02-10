@@ -1,19 +1,19 @@
 {-# LANGUAGE FlexibleContexts  #-}
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Compat layer for "Data.Binary"
+-- | Compat layer for serialization
 --
--- Supports @binary-0.7.1@ and later
+-- Wraps @persist@ library
 module Compat.Binary
-    ( Binary(put, get)
+    ( Persist(put, get)
 
-    , runPut', Bin.runPut, Bin.PutM, Put
+    , runPut', runPut, runPutLazy, Put, PutM
     , runGet', runGet, Get
 
-    , Bin.getWord64be, Bin.putWord64be
-    , Bin.getWord32be, Bin.putWord32be
-    , Bin.getWord16be, Bin.putWord16be
-    , Bin.getWord8   , Bin.putWord8
+    , getWord64be, putWord64be
+    , getWord32be, putWord32be
+    , getWord16be, putWord16be
+    , getWord8   , putWord8
 
     , getInt64be, putInt64be
     , getInt32be, putInt32be
@@ -22,7 +22,7 @@ module Compat.Binary
 
     , getFloat64be, putFloat64be
 
-    , Bin.getByteString, Bin.putByteString
+    , getByteString, putByteString
     ) where
 
 import           Compat.Prelude
@@ -31,79 +31,106 @@ import qualified Data.ByteString      as BS
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.Text            as T
 
-import           Data.Array.ST        (MArray, STUArray, newArray, readArray)
-import           Data.Array.Unsafe    (castSTUArray)
-import           Data.Binary          (Binary (get, put), Get, Put)
-import qualified Data.Binary.Get      as Bin
-import qualified Data.Binary.Put      as Bin
-import           GHC.ST               (ST, runST)
-import           TextShow (showt)
+import           Data.Persist         (Persist(put, get), Get)
+import qualified Data.Persist         as P
+import           GHC.Float            (castDoubleToWord64, castWord64ToDouble)
 
+type Put = P.Put ()
+type PutM = P.Put
 
-runGet' :: BS.ByteString -> Get a -> Either T.Text a
-runGet' bs0 g = case Bin.pushEndOfInput (Bin.runGetIncremental g `Bin.pushChunk` bs0) of
-                  Bin.Done bs ofs x
-                    | BS.null bs -> Right x
-                    | otherwise -> Left ("unexpected trailing data (ofs=" <> showt ofs <> ")")
-                  Bin.Partial _ -> Left "truncated data"
-                  Bin.Fail _ ofs e -> Left (T.pack e <> " (ofs=" <> showt ofs  <>  ")")
+runPut :: Put -> BS.ByteString
+runPut = P.runPut
 
 runPut' :: Put -> BS.ByteString
-runPut' = BL.toStrict . Bin.runPut
+runPut' = P.runPut
+
+runPutLazy :: Put -> BL.ByteString
+runPutLazy = P.runPutLazy
+
+runGet' :: BS.ByteString -> Get a -> Either T.Text a
+runGet' bs g = case P.runGet g bs of
+  Left e  -> Left (T.pack e)
+  Right x -> Right x
 
 runGet :: BL.ByteString -> Get a -> Either T.Text a
-runGet bs0 g = case Bin.runGetOrFail g bs0 of
-                 Left (_,ofs,e) -> Left (T.pack e <> " (ofs=" <> showt ofs <> ")")
-                 Right (bs,ofs,x)
-                   | BL.null bs -> Right x
-                   | otherwise -> Left ("unexpected trailing data (ofs=" <> showt ofs <> ")")
+runGet bs g = runGet' (BL.toStrict bs) g
 
--- NB: once we drop support for binary < 0.8.1 we can drop the ops below
+{-# INLINE getWord8 #-}
+getWord8 :: Get Word8
+getWord8 = P.get
+
+{-# INLINE putWord8 #-}
+putWord8 :: Word8 -> Put
+putWord8 = P.put
+
+{-# INLINE getWord16be #-}
+getWord16be :: Get Word16
+getWord16be = P.getBE
+
+{-# INLINE putWord16be #-}
+putWord16be :: Word16 -> Put
+putWord16be = P.putBE
+
+{-# INLINE getWord32be #-}
+getWord32be :: Get Word32
+getWord32be = P.getBE
+
+{-# INLINE putWord32be #-}
+putWord32be :: Word32 -> Put
+putWord32be = P.putBE
+
+{-# INLINE getWord64be #-}
+getWord64be :: Get Word64
+getWord64be = P.getBE
+
+{-# INLINE putWord64be #-}
+putWord64be :: Word64 -> Put
+putWord64be = P.putBE
 
 {-# INLINE getInt8 #-}
 getInt8 :: Get Int8
-getInt8 = intCastIso <$> Bin.getWord8
+getInt8 = intCastIso <$> P.get @Word8
 
 {-# INLINE getInt16be #-}
 getInt16be :: Get Int16
-getInt16be = intCastIso <$> Bin.getWord16be
+getInt16be = intCastIso <$> P.getBE @Word16
 
 {-# INLINE getInt32be #-}
 getInt32be :: Get Int32
-getInt32be = intCastIso <$> Bin.getWord32be
+getInt32be = intCastIso <$> P.getBE @Word32
 
 {-# INLINE getInt64be #-}
 getInt64be :: Get Int64
-getInt64be = intCastIso <$> Bin.getWord64be
+getInt64be = intCastIso <$> P.getBE @Word64
 
 {-# INLINE putInt8 #-}
 putInt8 :: Int8 -> Put
-putInt8 x = Bin.putWord8 (intCastIso x)
+putInt8 x = P.put (intCastIso x :: Word8)
 
 {-# INLINE putInt16be #-}
 putInt16be :: Int16 -> Put
-putInt16be x = Bin.putWord16be (intCastIso x)
+putInt16be x = P.putBE (intCastIso x :: Word16)
 
 {-# INLINE putInt32be #-}
 putInt32be :: Int32 -> Put
-putInt32be x = Bin.putWord32be (intCastIso x)
+putInt32be x = P.putBE (intCastIso x :: Word32)
 
 {-# INLINE putInt64be #-}
 putInt64be :: Int64 -> Put
-putInt64be x = Bin.putWord64be (intCastIso x)
+putInt64be x = P.putBE (intCastIso x :: Word64)
 
--- -- NB: Once we drop support for binary < 0.8.4 we can use @binary@'s own {get,put}{Double,Float}be operations
-
+{-# INLINE putFloat64be #-}
 putFloat64be :: Double -> Put
-putFloat64be x = Bin.putWord64be (runST (cast x))
+putFloat64be x = P.putBE (castDoubleToWord64 x)
 
+{-# INLINE getFloat64be #-}
 getFloat64be :: Get Double
-getFloat64be = do
-  x <- Bin.getWord64be
-  return (runST (cast x))
+getFloat64be = castWord64ToDouble <$> P.getBE @Word64
 
--- See https://stackoverflow.com/questions/6976684/converting-ieee-754-floating-point-in-haskell-word32-64-to-and-from-haskell-floa/7002812#7002812
+{-# INLINE getByteString #-}
+getByteString :: Int -> Get BS.ByteString
+getByteString = P.getByteString
 
-{-# INLINE cast #-}
-cast :: (MArray (STUArray s) a (ST s), MArray (STUArray s) b (ST s)) => a -> ST s b
-cast x = newArray (0 :: Int, 0) x >>= castSTUArray >>= flip readArray 0
+{-# INLINE putByteString #-}
+putByteString :: BS.ByteString -> Put
+putByteString = P.putByteString

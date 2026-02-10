@@ -37,8 +37,7 @@ library:
     - containers
     - deepseq
     - int-cast
-    - binary
-    - array
+    - persist
     - bytestring
     - text
     - vector

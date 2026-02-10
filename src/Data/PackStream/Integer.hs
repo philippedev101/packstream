@@ -206,7 +206,7 @@ instance Integral PSInteger where
 
 ----------------------------------------------------------------------------
 
--- | This 'Binary' instance encodes\/decodes to\/from PackStream format
+-- | This 'Persist' instance encodes\/decodes to\/from PackStream format
 --
 -- When serializing 'PSInteger's via 'get' the shortest encoding is
 -- used. Moreoever, for non-negative integers the unsigned encoding is
@@ -214,7 +214,7 @@ instance Integral PSInteger where
 --
 -- Deserialization via 'get' will only fail if a non-integer PackStream tag is encountered.
 --
-instance Binary PSInteger where
+instance Persist PSInteger where
   get = getPSInteger
   put = putPSInteger
 
@@ -235,7 +235,7 @@ putPSInteger (PSInteger i)
 --
 -- This operation will only fail if a non-integer PackStream tag is encountered.
 getPSInteger :: Get PSInteger
-getPSInteger = do { tag <- getWord8; tryPSInteger tag id empty } <|> fail "expected PackStream int"
+getPSInteger = do { tag <- getWord8; tryPSInteger tag id (fail "expected PackStream int") }
 
 {-# INLINE tryPSInteger #-}
 tryPSInteger :: Word8 -> (PSInteger -> a) -> Get a -> Get a

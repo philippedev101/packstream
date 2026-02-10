@@ -1,6 +1,9 @@
 resolver:
   url: https://raw.githubusercontent.com/commercialhaskell/stackage-snapshots/master/lts/24/30.yaml
 
+extra-deps:
+- persist-1.0.0.0
+
 system-ghc: true
 
 nix:

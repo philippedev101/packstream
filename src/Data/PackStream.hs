@@ -20,7 +20,7 @@ module Data.PackStream (
   module Data.PackStream.Result,
   ) where
 
-import           Compat.Binary           (get, runGet, runGet', runPut, runPut')
+import           Compat.Binary           (get, runGet, runGet', runPutLazy, runPut')
 import qualified Data.ByteString         as S
 import qualified Data.ByteString.Lazy    as L
 import qualified Data.Text               as T
@@ -35,7 +35,7 @@ import Data.HashMap.Lazy as H
 
 -- | Pack a Haskell value to PackStream binary.
 pack :: PackStream a => a -> L.ByteString
-pack = runPut . toBinary
+pack = runPutLazy . toBinary
 
 -- | Unpack PackStream binary to a Haskell value. If it fails, it returns 'Left' with an error message.
 unpack :: PackStream a => L.ByteString -> Either T.Text a
