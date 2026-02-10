@@ -1,7 +1,5 @@
 {-# LANGUAGE DeriveDataTypeable  #-}
-{-# LANGUAGE LambdaCase          #-}
 {-# LANGUAGE PatternSynonyms     #-}
-{-# LANGUAGE ScopedTypeVariables #-}
 
 -- | Internal module. Not part of the public API.
 module Data.PackStream.Timestamp
@@ -21,17 +19,9 @@ module Data.PackStream.Timestamp
 
 import           Compat.Prelude
 
-import qualified Data.ByteString         as S
 import           Data.Fixed
 import qualified Data.Time.Clock         as Time
 import qualified Data.Time.Clock.POSIX   as Time
-
-import           Compat.Binary           as Bin
-import           Data.PackStream.Get
-import           Data.PackStream.Ps
-import           Data.PackStream.Put
-import           Data.PackStream.Tags
-import           Data.PackStream.Result
 
 -- | A PackStream timestamp
 --
@@ -135,59 +125,3 @@ mptsFromUTCTimeLossy t
   where
     ns0 = div  (utc2picoseconds t) 1000
 
-----------------------------------------------------------------------------
-
--- instance PackStream PSTimestamp where
---   toPs = ObjectExt XTAG_Timestamp . mptsEncode
-
---   fromPs = \case
---     ObjectExt XTAG_Timestamp bs -> mptsDecode bs
---     obj                         -> typeMismatch "PSTimestamp" obj
-
--- helpers for 'PackStream' instance
-mptsEncode :: PSTimestamp -> S.ByteString
-mptsEncode = runPut' . snd . mptsPutExtData
-
--- mptsDecode :: S.ByteString -> Result PSTimestamp
--- mptsDecode bs = do
---   len <- maybe (fail "invalid data-length for Timestamp") pure $ intCastMaybe (S.length bs)
---   either fail pure $ runGet' bs (mptsGetExtData len)
-
--- -- | This 'Binary' instance encodes\/decodes to\/from PackStream format
--- instance Bin.Binary PSTimestamp where
---   get = getExt' $ \typ sz -> do
---           unless (typ == XTAG_Timestamp) $ fail "invalid extended type-tag for Timestamp"
---           mptsGetExtData sz
-
---   put = putExt' XTAG_Timestamp . mptsPutExtData
-
-mptsPutExtData :: PSTimestamp -> (Word32,Bin.Put)
-mptsPutExtData (PSTimestamp sec ns)
-  | ns == 0, Just sec' <- intCastMaybe sec = (4, Bin.putWord32be sec')
-  | 0 <= sec, sec <= 0x3ffffffff = (8, do
-      let s' = ((intCast ns :: Word64) `shiftL` 34) .|. (fromIntegral sec)
-      Bin.putWord64be s')
-  | otherwise = (12, do
-      Bin.putWord32be ns
-      Bin.putInt64be sec)
-
-mptsGetExtData :: Word32 -> Bin.Get PSTimestamp
-mptsGetExtData = \case
-  4 -> do
-    s <- Bin.getWord32be
-    pure $! PSTimestamp (intCast s) 0
-
-  8 -> do
-    dat <- Bin.getWord64be
-    let s  = fromIntegral (dat .&. 0x3ffffffff)
-        ns = fromIntegral (dat `shiftR` 34)
-    when (ns > 999999999) $ fail "invalid nanosecond value"
-    pure $! PSTimestamp s ns
-
-  12 -> do
-    ns <- Bin.getWord32be
-    s  <- Bin.getInt64be
-    when (ns > 999999999) $ fail "invalid nanosecond value"
-    pure $! PSTimestamp s ns
-
-  _ -> fail "unsupported timestamp encoding (length)"

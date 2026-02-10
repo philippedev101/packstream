@@ -9,7 +9,7 @@ module Data.PackStream.Put (
   ) where
 
 import           Compat.Prelude
-import           Prelude                  hiding (putString)
+import           Prelude
 
 import qualified Data.ByteString          as S
 import qualified Data.Text                as T
@@ -53,7 +53,7 @@ putString t = do
     len | len <= 15     -> putWord8 (TAG_STRING_SHORT .|. fromIntegral len)
         | len < 0x100   -> putWord8 TAG_STRING_8  >> putWord8    (fromIntegral len)
         | len < 0x10000 -> putWord8 TAG_STRING_16 >> putWord16be (fromIntegral len)
-        | otherwise     -> putWord8 TAG_STRING_32 >> putWord32be (fromIntegral len)
+        | otherwise     -> putWord8 TAG_STRING_32 >> putWord32be len
   putByteString bs
 
 putBytes :: S.ByteString -> Put
@@ -61,7 +61,7 @@ putBytes bs = do
   toSizeM ("putBytes: data exceeds 2^32-1 byte limit of PackStream") (S.length bs) >>= \case
     len | len < 0x100   -> putWord8 TAG_BYTE_ARRAY_8  >> putWord8    (fromIntegral len)
         | len < 0x10000 -> putWord8 TAG_BYTE_ARRAY_16 >> putWord16be (fromIntegral len)
-        | otherwise     -> putWord8 TAG_BYTE_ARRAY_32 >> putWord32be (fromIntegral len)
+        | otherwise     -> putWord8 TAG_BYTE_ARRAY_32 >> putWord32be len
   putByteString bs
 
 putList :: (a -> Put) -> V.Vector a -> Put
@@ -77,7 +77,7 @@ putList' len putter = do
     _   | len <= 15     -> putWord8 (TAG_LIST_SHORT .|. fromIntegral len)
         | len < 0x100   -> putWord8 TAG_LIST_8  >> putWord8    (fromIntegral len)
         | len < 0x10000 -> putWord8 TAG_LIST_16 >> putWord16be (fromIntegral len)
-        | otherwise     -> putWord8 TAG_LIST_32 >> putWord32be (fromIntegral len)
+        | otherwise     -> putWord8 TAG_LIST_32 >> putWord32be len
   putter
 
 putDictionary :: (a -> Put) -> (b -> Put) -> H.HashMap a b -> Put

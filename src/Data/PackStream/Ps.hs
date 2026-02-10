@@ -17,28 +17,23 @@ module Data.PackStream.Ps where
 import           Compat.Prelude
 import           Prelude                       hiding (putStr)
 
-import           Control.Arrow
 import qualified Data.ByteString               as S
 import qualified Data.ByteString.Lazy          as L
 import qualified Data.ByteString.Short         as SBS
-import           Data.Hashable                 (Hashable)
 import qualified Data.HashMap.Strict           as HashMap
-import qualified Data.IntMap.Strict            as IntMap
 import           Data.List.NonEmpty            (NonEmpty)
 import qualified Data.List.NonEmpty            as NEL
-import qualified Data.Map                      as Map
 import qualified Data.Text                     as T
 import qualified Data.Text.Lazy                as LT
 import           Data.Typeable
 import qualified Data.Vector                   as V
 import qualified Data.HashMap.Lazy             as H
 
-import           Data.PackStream.Assoc
 import           Data.PackStream.Get.Internal
 import           Data.PackStream.Integer
 import           Data.PackStream.Put
 import           Data.PackStream.Result
-import           Data.PackStream.Tags
+import           Data.PackStream.Tags ()
 
 import           Compat.Binary
 import           TextShow (showt)
@@ -241,13 +236,6 @@ instance PackStream a => PackStream (V.Vector a) where
   toBinary = putList toBinary
   fromPs = withList "Vector" (traverse fromPs)
 
--- instance (PackStream b) => PackStream (Assoc (H.HashMap T.Text b)) where
---   toPs (Assoc xs) = PsDictionary $ H.map toPs xs
---   toBinary (Assoc xs) = putDictionary toBinary toBinary xs
---   fromPs ps = let f :: (PackStream b) => H.HashMap T.Text Ps -> Result (Assoc (H.HashMap T.Text b))
---                   f hashmap = fmap (Assoc . H.fromList) $ mapM (\(k,v) -> fromPs v) $ H.toList hashmap
---               in withDictionary "Assoc" f ps
-  
 
 
 -- | 'Maybe's are encoded as nullable types, i.e. 'Nothing' is encoded as @nil@.
@@ -312,62 +300,6 @@ instance (PackStream v) => PackStream (HashMap.HashMap T.Text v) where
 
 
 
--- instance PackStream Bool where
---   toPs = PsBoolean
---   toBinary = putBoolean
---   fromPs = withBoolean "Boolean" pure
-
--- toPs . Assoc . H.fromList . unAssoc . H.fromList
-
--- putDictionary :: (a -> Put) -> (b -> Put) -> H.HashMap a b -> Put
--- putDictionary p q xs = do
---   let len' = H.size xs
---   if len' > 2_147_483_647 then
---     error "putDictionary: data exceeds 2^32-1 element limit of PackStream"
---   else case len' of
---     len | len <= 15     -> putWord8 (TAG_DICTIONARY_SHORT .|. fromIntegral len)
---         | len < 0x10000 -> putWord8 TAG_DICTIONARY_8 >> putWord16be (fromIntegral len)
---         | len < 0x10000 -> putWord8 TAG_DICTIONARY_16 >> putWord16be (fromIntegral len)
---         | otherwise     -> putWord8 TAG_DICTIONARY_32 >> putWord32be (fromIntegral len)
---   mapM_ (\(a, b) -> p a >> q b) $ H.toList xs
-
-
--- instance (Hashable k, PackStream k, PackStream v) => PackStream (Assoc (H.HashMap k v)) where
---   toPs val = toPs $ H.toList $ unAssoc val
---   toBinary val = putDictionary toBinary toBinary (unAssoc val)
---   fromPs obj = Assoc . unAssoc <$> fromPs obj
-
--- instance (Hashable k, PackStream k, PackStream v) => PackStream (Assoc [(k, v)]) where
---   toPs = toPs . Assoc . H.fromList . unAssoc
---   toBinary = putDictionary toBinary toBinary . H.fromList . unAssoc
---   fromPs obj = Assoc . H.toList . unAssoc <$> fromPs obj
-
--- instance (Hashable k, PackStream k, PackStream v, Ord k) => PackStream (Map.Map k v) where
---   toPs = toPs . Assoc . Map.toList
---   toBinary = putDictionary toBinary toBinary . H.fromList . Map.toList
---   fromPs obj = Map.fromList . unAssoc <$> fromPs obj
-
--- instance PackStream v => PackStream (IntMap.IntMap v) where
---   toPs = toPs . Assoc . IntMap.toList
---   toBinary = putDictionary toBinary toBinary . H.fromList . IntMap.toList
---   fromPs obj = IntMap.fromList . unAssoc <$> fromPs obj
-
--- instance (PackStream k, PackStream v, Hashable k, Eq k) => PackStream (HashMap.HashMap k v) where
---   toPs = toPs . Assoc . HashMap.toList
---   toBinary = putDictionary toBinary toBinary . H.fromList . HashMap.toList
---   fromPs obj = HashMap.fromList . unAssoc <$> fromPs obj
-
--- instance (PackStream v) => PackStream (HashMap.HashMap T.Text v) where
---   toPs = toPs . Assoc . HashMap.toList
---   toBinary = putDictionary toBinary toBinary . H.fromList . HashMap.toList
---   fromPs obj = HashMap.fromList . unAssoc <$> fromPs obj
-
--- Structure
-
--- instance PackStream Structure where
---   toPs Structure{tag, fields} | Map.size fields < 16 = 
-
-
 -- tuples
 
 instance (PackStream a1, PackStream a2) => PackStream (a1, a2) where
@@ -428,8 +360,7 @@ typeMismatch expected obj = fail $ T.unpack ("PackStream " <> got <> " type cann
       PsString _       -> "str"
       PsBoolean _      -> "bool"
       PsInteger _      -> "int"
-      PsFloat _        -> "float32"
-      PsFloat _        -> "float64"
+      PsFloat _        -> "float"
       PsBytes _        -> "bin"
       PsStructure ty _ -> "structure[" <> showt ty <>"]"
 
@@ -446,7 +377,6 @@ withInteger _ f (PsInteger i) = f i
 withInteger expected _ got = typeMismatch expected got
 
 withFloat :: T.Text -> (Double -> Result a) -> Ps -> Result a
-withFloat _ f (PsFloat x)  = f $! (realToFrac x)
 withFloat _ f (PsFloat x) = f x
 withFloat expected _ got   = typeMismatch expected got
 
