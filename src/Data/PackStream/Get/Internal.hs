@@ -1,6 +1,7 @@
 {-# LANGUAGE LambdaCase      #-}
 {-# LANGUAGE PatternSynonyms #-}
 
+-- | Internal module. Not part of the public API.
 module Data.PackStream.Get.Internal
   ( getNull, tryNull
   , getBoolean, tryBoolean

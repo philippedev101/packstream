@@ -5,6 +5,7 @@
 {-# LANGUAGE DeriveTraversable  #-}
 {-# LANGUAGE OverloadedStrings  #-}
 
+-- | Internal module. Not part of the public API.
 module Data.PackStream.Result
     ( Result(..)
     ) where

@@ -7,6 +7,7 @@
 {-# LANGUAGE TypeSynonymInstances #-}
 {-# LANGUAGE UndecidableInstances #-}
 
+-- | Internal module. Not part of the public API.
 module Data.PackStream.Generic
     ( GPackStream
     , genericToPs

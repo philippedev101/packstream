@@ -6,6 +6,7 @@
 {-# LANGUAGE DerivingVia         #-}
 {-# LANGUAGE DeriveGeneric       #-}
 
+-- | PackStream integer type covering the full @[-2^63, 2^64-1]@ range.
 module Data.PackStream.Integer
     ( PSInteger
     , ToPSInteger(..)

@@ -3,6 +3,7 @@
 {-# LANGUAGE PatternSynonyms     #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
+-- | Internal module. Not part of the public API.
 module Data.PackStream.Timestamp
     ( PSTimestamp
 

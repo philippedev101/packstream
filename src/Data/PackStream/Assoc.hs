@@ -1,6 +1,7 @@
 {-# LANGUAGE DeriveDataTypeable         #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 
+-- | Internal module. Not part of the public API.
 module Data.PackStream.Assoc (
   Assoc(..)
   ) where

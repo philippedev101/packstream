@@ -6,6 +6,7 @@
 {-# OPTIONS_GHC -Wno-missing-pattern-synonym-signatures #-}
 #endif
 
+-- | Internal module. Not part of the public API.
 module Data.PackStream.Tags where
 
 import           Compat.Prelude

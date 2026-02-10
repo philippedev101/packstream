@@ -1,5 +1,7 @@
 {-# LANGUAGE OverloadedStrings    #-}
 
+-- | PackStream serialization: encode and decode Haskell values to\/from
+-- the Neo4j PackStream binary format.
 module Data.PackStream (
   -- * Simple interface to pack and unpack msgpack binary
   -- ** Lazy 'L.ByteString'

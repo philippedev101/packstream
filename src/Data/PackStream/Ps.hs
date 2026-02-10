@@ -8,8 +8,10 @@
 {-# LANGUAGE OverloadedStrings    #-}
 
 
--- | Haskell types representation of PackStream data.
--- | Specification: https://neo4j.com/docs/bolt/current/packstream/
+-- | Core PackStream AST: the 'Ps' type and the 'PackStream' type class for
+-- converting between Haskell types and PackStream values.
+--
+-- Specification: <https://neo4j.com/docs/bolt/current/packstream/>
 module Data.PackStream.Ps where
 
 import           Compat.Prelude
@@ -44,6 +46,7 @@ import           TextShow (showt)
 
 type Tag = Word8
 
+-- | A PackStream value. This is the intermediate AST used for serialization.
 data Ps
   = PsNull
     -- ^ missing or empty value
