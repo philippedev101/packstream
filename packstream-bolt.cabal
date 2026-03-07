@@ -4,7 +4,7 @@ cabal-version: 1.12
 --
 -- see: https://github.com/sol/hpack
 
-name:           packstream
+name:           packstream-bolt
 version:        0.1.0.0
 synopsis:       PackStream binary serialization format
 description:    Implementation of the PackStream binary serialization format,
@@ -50,7 +50,7 @@ library
       Data.PackStream.Integer
       Data.PackStream.Put
   other-modules:
-      Paths_packstream
+      Paths_packstream_bolt
   hs-source-dirs:
       src
   default-extensions:
