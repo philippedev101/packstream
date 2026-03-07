@@ -18,9 +18,11 @@ import           Compat.Binary
 import           Data.PackStream.Integer
 import           Data.PackStream.Tags
 
+-- | Encode a PackStream null value.
 putNull :: Put
 putNull = putWord8 TAG_Null
 
+-- | Encode a PackStream boolean value.
 putBoolean :: Bool -> Put
 putBoolean False = putWord8 TAG_false
 putBoolean True  = putWord8 TAG_true
@@ -34,15 +36,18 @@ putInteger = put . toPSInteger
 -- putWord :: Word -> Put
 -- putWord = put . toPSInteger
 
+-- | Encode an 'Int64' to PackStream.
 putInteger64 :: Int64 -> Put
 putInteger64 = put . toPSInteger
 
 -- putWord64 :: Word64 -> Put
 -- putWord64 = put . toPSInteger
 
+-- | Encode a 'Double' as a PackStream 64-bit float.
 putFloat :: Double -> Put
 putFloat d = putWord8 TAG_Float >> putFloat64be d
 
+-- | Encode a 'T.Text' as a PackStream UTF-8 string.
 putString :: T.Text -> Put
 putString t = do
   let bs = T.encodeUtf8 t
@@ -53,6 +58,7 @@ putString t = do
         | otherwise     -> putWord8 TAG_STRING_32 >> putWord32be len
   putByteString bs
 
+-- | Encode a 'S.ByteString' as a PackStream byte array.
 putBytes :: S.ByteString -> Put
 putBytes bs = do
   toSizeM ("putBytes: data exceeds 2^32-1 byte limit of PackStream") (S.length bs) >>= \case
@@ -61,6 +67,7 @@ putBytes bs = do
         | otherwise     -> putWord8 TAG_BYTE_ARRAY_32 >> putWord32be len
   putByteString bs
 
+-- | Encode a 'V.Vector' as a PackStream list using the given element encoder.
 putList :: (a -> Put) -> V.Vector a -> Put
 putList p xs = do
   len <- toSizeM ("putList: data exceeds 2^32-1 element limit of PackStream") (V.length xs)
@@ -77,6 +84,7 @@ putList' len putter = do
         | otherwise     -> putWord8 TAG_LIST_32 >> putWord32be len
   putter
 
+-- | Encode a 'H.HashMap' as a PackStream dictionary using the given key and value encoders.
 putDictionary :: (a -> Put) -> (b -> Put) -> H.HashMap a b -> Put
 putDictionary p q xs = do
   let len' = H.size xs

@@ -16,12 +16,15 @@ import           GHC.Generics
 import           Data.PackStream.Ps
 import           Data.PackStream.Result
 
+-- | Convert a value with a 'Generic' instance to a 'Ps' value.
 genericToPs :: (Generic a, GPackStream (Rep a)) => a -> Ps
 genericToPs = gToPs . from
 
+-- | Decode a 'Ps' value into a type with a 'Generic' instance.
 genericFromPs :: (Generic a, GPackStream (Rep a)) => Ps -> Result a
 genericFromPs x = to <$> gFromPs x
 
+-- | Newtype wrapper providing a 'PackStream' instance via 'GHC.Generics'.
 type GenericPackStream :: Type -> Type
 type role GenericPackStream representational
 newtype GenericPackStream a = GenericPackStream a
@@ -30,6 +33,7 @@ instance (Generic a, GPackStream (Rep a)) => PackStream (GenericPackStream a) wh
   toPs (GenericPackStream a) = genericToPs a
   fromPs a = GenericPackStream <$> genericFromPs a
 
+-- | Generic representation class for PackStream encoding\/decoding.
 type GPackStream :: (Type -> Type) -> Constraint
 class GPackStream f where
   gToPs   :: f a -> Ps

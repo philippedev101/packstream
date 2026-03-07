@@ -30,24 +30,31 @@ import           Data.PackStream.Tags
 mkGet :: (Word8 -> t -> Get a -> Get b) -> t -> String -> Get b
 mkGet tryT f n = do { tag <- getWord8; tryT tag f (fail n) }
 
+-- | Decode a PackStream null value.
 getNull :: Get ()
 getNull = mkGet tryNull id "expected PackStream null"
 
+-- | Decode a PackStream boolean value.
 getBoolean :: Get Bool
 getBoolean = mkGet tryBoolean id "expected PackStream boolean"
 
+-- | Decode a PackStream 64-bit float.
 getFloat :: Get Double
 getFloat = mkGet tryFloat id "expected PackStream float"
 
+-- | Decode a PackStream UTF-8 string.
 getString :: Get T.Text
 getString = mkGet tryString id "expected PackStream string"
 
+-- | Decode a PackStream byte array.
 getBytes :: Get S.ByteString
 getBytes = mkGet tryBytes id "expected PackStream bytes"
 
+-- | Decode a PackStream list using the given element decoder.
 getList :: Get a -> Get (V.Vector a)
 getList g = mkGet (tryList g) id "expected PackStream list"
 
+-- | Decode a PackStream dictionary using the given key and value decoders.
 getDictionary :: Hashable a => Get a -> Get b -> Get (H.HashMap a b)
 getDictionary k v = mkGet (tryDictionary k v) id "Dictionary"
 
@@ -55,12 +62,14 @@ getDictionary k v = mkGet (tryDictionary k v) id "Dictionary"
 ----------------------------------------------------------------------------
 -- primitives that take a tag as first argument
 
+-- | Try to decode null given a tag byte; apply @f@ on success or fall through to the continuation.
 {-# INLINE tryNull #-}
 tryNull :: Word8 -> (() -> a) -> Get a -> Get a
 tryNull tag f cont = case tag of
   TAG_Null -> pure $! f ()
   _       -> cont
 
+-- | Try to decode a boolean given a tag byte; apply @f@ on success or fall through to the continuation.
 {-# INLINE tryBoolean #-}
 tryBoolean :: Word8 -> (Bool -> a) -> Get a -> Get a
 tryBoolean tag f cont = case tag of
@@ -69,12 +78,14 @@ tryBoolean tag f cont = case tag of
   _         -> cont
 
 
+-- | Try to decode a float given a tag byte; apply @f@ on success or fall through to the continuation.
 {-# INLINE tryFloat #-}
 tryFloat :: Word8 -> (Double -> a) -> Get a -> Get a
 tryFloat tag f cont = case tag of
   TAG_Float -> f <$> getFloat64be
   _           -> cont
 
+-- | Try to decode a string given a tag byte; apply @f@ on success or fall through to the continuation.
 {-# INLINE tryString #-}
 tryString :: Word8 -> (T.Text -> a) -> Get a -> Get a
 tryString tag f cont = case tag of
@@ -91,6 +102,7 @@ tryString tag f cont = case tag of
         Left _  -> fail "tryString: invalid UTF-8 encoding"
         Right v -> pure $! f v
 
+-- | Try to decode a byte array given a tag byte; apply @f@ on success or fall through to the continuation.
 {-# INLINE tryBytes #-}
 tryBytes :: Word8 -> (S.ByteString -> a) -> Get a -> Get a
 tryBytes tag f cont = case tag of
@@ -103,6 +115,7 @@ tryBytes tag f cont = case tag of
       len' <- fromSizeM "tryBytes: data exceeds capacity of ByteString" len
       f <$> getByteString len'
 
+-- | Try to decode a list given a tag byte; apply @f@ on success or fall through to the continuation.
 {-# INLINE tryList #-}
 tryList :: Get b -> Word8 -> (V.Vector b -> a) -> Get a -> Get a
 tryList g tag f cont = case tag of
@@ -116,6 +129,7 @@ tryList g tag f cont = case tag of
       len' <- fromSizeM "tryList: data exceeds capacity of Vector" len
       f <$> V.replicateM len' g
 
+-- | Try to decode a dictionary given a tag byte; apply @f@ on success or fall through to the continuation.
 {-# INLINE tryDictionary #-}
 tryDictionary :: Hashable k => Get k -> Get v -> Word8 -> (H.HashMap k v -> a) -> Get a -> Get a
 tryDictionary k v tag f cont = case tag of
@@ -136,6 +150,7 @@ tryDictionary k v tag f cont = case tag of
 --   TAG_float64 -> f <$> getFloat64be
 --   _           -> cont
 
+-- | Try to decode a structure given a tag byte; returns (structTag, fields) via @f@ on success.
 {-# INLINE tryStructure #-}
 tryStructure :: Get b -> Word8 -> ((Word8, V.Vector b) -> a) -> Get a -> Get a
 tryStructure g tag f cont = case is_TAG_STRUCTURE tag of

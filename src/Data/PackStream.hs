@@ -58,12 +58,14 @@ unpack' bs = do
     Success a -> Right a
     Error e   -> Left e
 
+-- | Look up a key in a dictionary, returning a custom error if absent.
 lookupWithError :: PackStream v => T.Text -> H.HashMap T.Text Ps -> T.Text -> Result v
 lookupWithError key map err =
   case H.lookup key map of
     Nothing -> Error err
     Just val -> fromPs val
 
+-- | Decode a single-field structure vector, applying the constructor on success.
 fromOneField :: PackStream a => V.Vector Ps -> (a -> b) -> T.Text -> Result b
 fromOneField fields constructor error =
   if V.length fields /= 1 then
@@ -72,12 +74,14 @@ fromOneField fields constructor error =
     arg <- fromPs $ V.unsafeHead fields
     Success $ constructor arg
 
+-- | Look up an optional key in a dictionary, returning 'Nothing' if absent.
 lookupMaybe :: PackStream v => T.Text -> HashMap T.Text Ps -> Result (Maybe v)
 lookupMaybe key map =
   case H.lookup key map of
     Nothing -> Success Nothing
     Just val -> fmap Just $ fromPs val
 
+-- | Look up a required key in a dictionary, returning 'Left' with an error if absent.
 lookupMaybeError :: PackStream v => T.Text -> HashMap T.Text Ps -> Either T.Text v
 lookupMaybeError key map =
   case H.lookup key map of

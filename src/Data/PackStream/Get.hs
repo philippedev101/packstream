@@ -2,20 +2,18 @@
 
 -- | Internal module. Not part of the public API.
 module Data.PackStream.Get
-  ( getNull
-
+  ( -- * Primitive decoders
+    getNull
   , getBoolean
   , getFloat
-
+    -- * Integer decoders
   , getInt
   , getInt64
-
+    -- * Container decoders
   , getString
   , getBytes
-
   , getList
   , getDictionary
-
   ) where
 
 import           Compat.Binary

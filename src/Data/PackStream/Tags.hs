@@ -142,20 +142,26 @@ pattern XTAG_Timestamp = -1 :: Int8
 
 -}
 
+-- | Bitmask selecting the high nibble (upper 4 bits) of a byte.
 pattern MASK_HIGH_NIBBLE :: (Eq a, Num a) => a
 pattern MASK_HIGH_NIBBLE = 0xF0
 
+-- | Bitmask selecting the low nibble (lower 4 bits) of a byte.
 pattern MASK_LOW_NIBBLE :: (Eq a, Num a) => a
 pattern MASK_LOW_NIBBLE  = 0x0F
 
 
 -- https://neo4j.com/docs/bolt/current/packstream/
+
+-- | Tag byte for Null (0xC0).
 pattern TAG_Null :: (Eq a, Num a) => a
 pattern TAG_Null = 0xC0
 
+-- | Tag byte for boolean false (0xC2).
 pattern TAG_false :: (Eq a, Num a) => a
 pattern TAG_false = 0xC2
 
+-- | Tag byte for boolean true (0xC3).
 pattern TAG_true :: (Eq a, Num a) => a
 pattern TAG_true = 0xC3
 
@@ -164,33 +170,42 @@ is_TAG_TINY_INT :: Word8 -> Bool
 is_TAG_TINY_INT tag = tag <= 0x7F || tag >= 0xF0
 {-# INLINE is_TAG_TINY_INT #-}
 
+-- | Tag byte for 8-bit signed integer (0xC8).
 pattern TAG_INT_8 :: (Eq a, Num a) => a
 pattern TAG_INT_8  = 0xC8
 
+-- | Tag byte for 16-bit signed integer (0xC9).
 pattern TAG_INT_16 :: (Eq a, Num a) => a
 pattern TAG_INT_16 = 0xC9
 
+-- | Tag byte for 32-bit signed integer (0xCA).
 pattern TAG_INT_32 :: (Eq a, Num a) => a
 pattern TAG_INT_32 = 0xCA
 
+-- | Tag byte for 64-bit signed integer (0xCB).
 pattern TAG_INT_64 :: (Eq a, Num a) => a
 pattern TAG_INT_64 = 0xCB
 
 -- Not supporting this (except for TINY_INT):
 -- Some marker bytes can be used to carry the value of a small integer as well as its type. These markers can be identified by a zero high-order bit (for positive values) or by a high-order nibble containing only ones (for negative values). Specifically, values between 00 and 7F inclusive can be directly translated to and from positive integers with the same value. Similarly, values between F0 and FF inclusive can do the same for negative numbers between -16 and -1.
 
+-- | Tag byte for 64-bit float (0xC1).
 pattern TAG_Float :: (Eq a, Num a) => a
 pattern TAG_Float = 0xC1
 
+-- | Tag byte for byte array with 8-bit length (0xCC).
 pattern TAG_BYTE_ARRAY_8 :: (Eq a, Num a) => a
 pattern TAG_BYTE_ARRAY_8 = 0xCC
 
+-- | Tag byte for byte array with 16-bit length (0xCD).
 pattern TAG_BYTE_ARRAY_16 :: (Eq a, Num a) => a
 pattern TAG_BYTE_ARRAY_16 = 0xCD
 
+-- | Tag byte for byte array with 32-bit length (0xCE).
 pattern TAG_BYTE_ARRAY_32 :: (Eq a, Num a) => a
 pattern TAG_BYTE_ARRAY_32 = 0xCE
 
+-- | Base tag byte for short strings with length embedded in the low nibble (0x80).
 pattern TAG_STRING_SHORT :: (Eq a, Num a) => a
 pattern TAG_STRING_SHORT = 0x80
 
@@ -198,21 +213,26 @@ pattern TAG_STRING_SHORT = 0x80
 -- is_TAG_STRING_SHORT tag = tag >= 0x80 && tag <= 0x8F
 -- {-# INLINE is_TAG_STRING_SHORT #-}
 
+-- | Test whether tag is a short string; returns embedded length if so.
 is_TAG_STRING_SHORT :: Word8 -> Maybe Word32
 is_TAG_STRING_SHORT t
   | t .&. MASK_HIGH_NIBBLE == 0x80 = Just $! intCast (t .&. MASK_LOW_NIBBLE)
   | otherwise                      = Nothing
 {-# INLINE is_TAG_STRING_SHORT #-}
 
+-- | Tag byte for string with 8-bit length (0xD0).
 pattern TAG_STRING_8 :: (Eq a, Num a) => a
 pattern TAG_STRING_8 = 0xD0
 
+-- | Tag byte for string with 16-bit length (0xD1).
 pattern TAG_STRING_16 :: (Eq a, Num a) => a
 pattern TAG_STRING_16 = 0xD1
 
+-- | Tag byte for string with 32-bit length (0xD3).
 pattern TAG_STRING_32 :: (Eq a, Num a) => a
 pattern TAG_STRING_32 = 0xD3
 
+-- | Base tag byte for short lists with length embedded in the low nibble (0x90).
 pattern TAG_LIST_SHORT :: (Eq a, Num a) => a
 pattern TAG_LIST_SHORT = 0x90
 
@@ -220,21 +240,26 @@ pattern TAG_LIST_SHORT = 0x90
 -- is_TAG_LIST_SHORT tag = tag >= 0x90 && tag <= 0x9F
 -- {-# INLINE is_TAG_LIST_SHORT #-}
 
+-- | Test whether tag is a short list; returns embedded length if so.
 is_TAG_LIST_SHORT :: Word8 -> Maybe Word32
 is_TAG_LIST_SHORT t
   | t .&. MASK_HIGH_NIBBLE == 0x90 = Just $! intCast (t .&. MASK_LOW_NIBBLE)
   | otherwise                      = Nothing
 {-# INLINE is_TAG_LIST_SHORT #-}
 
+-- | Tag byte for list with 8-bit length (0xD4).
 pattern TAG_LIST_8 :: (Eq a, Num a) => a
 pattern TAG_LIST_8 = 0xD4
 
+-- | Tag byte for list with 16-bit length (0xD5).
 pattern TAG_LIST_16 :: (Eq a, Num a) => a
 pattern TAG_LIST_16 = 0xD5
 
+-- | Tag byte for list with 32-bit length (0xD6).
 pattern TAG_LIST_32 :: (Eq a, Num a) => a
 pattern TAG_LIST_32 = 0xD6
 
+-- | Base tag byte for short dictionaries with length embedded in the low nibble (0xA0).
 pattern TAG_DICTIONARY_SHORT :: (Eq a, Num a) => a
 pattern TAG_DICTIONARY_SHORT = 0xA0
 
@@ -242,6 +267,7 @@ pattern TAG_DICTIONARY_SHORT = 0xA0
 -- is_TAG_DICTIONARY_SHORT tag = tag >= 0xA0 && tag <= 0xAF
 -- {-# INLINE is_TAG_DICTIONARY_SHORT #-}
 
+-- | Test whether tag is a short dictionary; returns embedded length if so.
 is_TAG_DICTIONARY_SHORT :: Word8 -> Maybe Word32
 is_TAG_DICTIONARY_SHORT t
   | t .&. MASK_HIGH_NIBBLE == 0xA0 = Just $! intCast (t .&. MASK_LOW_NIBBLE)
@@ -249,12 +275,15 @@ is_TAG_DICTIONARY_SHORT t
 {-# INLINE is_TAG_DICTIONARY_SHORT #-}
 
 
+-- | Tag byte for dictionary with 8-bit length (0xD8).
 pattern TAG_DICTIONARY_8 :: (Eq a, Num a) => a
 pattern TAG_DICTIONARY_8 = 0xD8
 
+-- | Tag byte for dictionary with 16-bit length (0xD9).
 pattern TAG_DICTIONARY_16 :: (Eq a, Num a) => a
 pattern TAG_DICTIONARY_16 = 0xD9
 
+-- | Tag byte for dictionary with 32-bit length (0xDA).
 pattern TAG_DICTIONARY_32 :: (Eq a, Num a) => a
 pattern TAG_DICTIONARY_32 = 0xDA
 
@@ -262,6 +291,7 @@ pattern TAG_DICTIONARY_32 = 0xDA
 -- is_TAG_STRUCTURE tag = tag >= 0xB0 && tag <= 0xBF
 -- {-# INLINE is_TAG_STRUCTURE #-}
 
+-- | Test whether tag is a structure marker; returns the field count if so.
 is_TAG_STRUCTURE :: Word8 -> Maybe Word32
 is_TAG_STRUCTURE t
   | t .&. MASK_HIGH_NIBBLE == 0xB0 = Just $! intCast (t .&. MASK_LOW_NIBBLE)

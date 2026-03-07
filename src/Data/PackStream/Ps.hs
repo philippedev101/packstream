@@ -49,6 +49,7 @@ import           Compat.Binary
 import           TextShow (showt)
 
 
+-- | Structure tag byte identifying a PackStream structure type.
 type Tag :: Type
 type Tag = Word8
 
@@ -80,19 +81,23 @@ data Ps
     -- Datatypes all use dictionaries: https://neo4j.com/docs/bolt/current/bolt/structure-semantics/
   deriving stock (Show, Eq)
 
+-- | Build a structure with a single dictionary field.
 structFromDict :: Tag -> H.HashMap T.Text Ps -> Ps
 structFromDict tag map = PsStructure tag $ V.singleton $ PsDictionary map
 
+-- | Build a structure with exactly one field.
 structureSingleton :: Tag -> Ps -> Ps
 structureSingleton tag ps = PsStructure tag $ V.singleton ps
 
 
+-- | Look up a key in a 'PsDictionary' and decode the value.
 (.:) :: PackStream a => Ps -> T.Text -> Result a
 (PsDictionary m) .: key = case H.lookup key m of
   Nothing -> Error $ "missing key \"" <> key <> "\""
   Just v -> fromPs v
 m .: _ = Error $ ("expected PsDictionary got " :: T.Text) <> (showt . typeOf $ m)
 
+-- | Build a key-value pair for constructing a 'PsDictionary'.
 (.=) :: PackStream a => T.Text -> a -> (Ps, Ps)
 k .= a = (PsString k, toPs a)
 
@@ -102,6 +107,7 @@ instance NFData Ps where
     PsDictionary   m -> rnf m
     _             -> ()
 
+-- | Decode any PackStream value from the binary stream.
 getPs :: Get Ps
 getPs = do
   tag <- getWord8
@@ -117,6 +123,7 @@ getPs = do
     tryStructure getPs tag (uncurry PsStructure) $
     fail ("getPs: internal error " ++ show tag) -- should never happen
 
+-- | Encode any PackStream value to the binary stream.
 putPs :: Ps -> Put
 putPs = \case
   PsNull         -> putNull
@@ -362,6 +369,7 @@ instance (PackStream a1, PackStream a2, PackStream a3, PackStream a4, PackStream
   fromPs (PsList [a1, a2, a3, a4, a5, a6, a7, a8, a9]) = (,,,,,,,,) <$> fromPs a1 <*> fromPs a2 <*> fromPs a3 <*> fromPs a4 <*> fromPs a5 <*> fromPs a6 <*> fromPs a7 <*> fromPs a8 <*> fromPs a9
   fromPs obj = typeMismatch "9-tuple" obj
 
+-- | Report a type mismatch error for the expected type and actual 'Ps' value.
 typeMismatch :: T.Text -> Ps -> Result a
 typeMismatch expected obj = fail $ T.unpack ("PackStream " <> got <> " type cannot be decoded into " <> expected)
   where
@@ -376,34 +384,42 @@ typeMismatch expected obj = fail $ T.unpack ("PackStream " <> got <> " type cann
       PsBytes _        -> "bin"
       PsStructure ty _ -> "structure[" <> showt ty <> "]"
 
+-- | Match a 'PsNull', or report a type mismatch.
 withNull :: T.Text -> Result a -> Ps -> Result a
 withNull _ f PsNull  = f
 withNull expected _ got = typeMismatch expected got
 
+-- | Match a 'PsBoolean', or report a type mismatch.
 withBoolean :: T.Text -> (Bool -> Result a) -> Ps -> Result a
 withBoolean _ f (PsBoolean b) = f b
 withBoolean expected _ got = typeMismatch expected got
 
+-- | Match a 'PsInteger', or report a type mismatch.
 withInteger :: T.Text -> (PSInteger -> Result a) -> Ps -> Result a
 withInteger _ f (PsInteger i) = f i
 withInteger expected _ got = typeMismatch expected got
 
+-- | Match a 'PsFloat', or report a type mismatch.
 withFloat :: T.Text -> (Double -> Result a) -> Ps -> Result a
 withFloat _ f (PsFloat x) = f x
 withFloat expected _ got   = typeMismatch expected got
 
+-- | Match a 'PsBytes', or report a type mismatch.
 withBytes :: T.Text -> (S.ByteString -> Result a) -> Ps -> Result a
 withBytes _ f (PsBytes i) = f i
 withBytes expected _ got = typeMismatch expected got
 
+-- | Match a 'PsString', or report a type mismatch.
 withString :: T.Text -> (T.Text -> Result a) -> Ps -> Result a
 withString _ f (PsString i) = f i
 withString expected _ got = typeMismatch expected got
 
+-- | Match a 'PsList', or report a type mismatch.
 withList :: T.Text -> (V.Vector Ps -> Result a) -> Ps -> Result a
 withList _ f (PsList xs) = f xs
 withList expected _ got   = typeMismatch expected got
 
+-- | Match a 'PsDictionary', or report a type mismatch.
 withDictionary :: T.Text -> (H.HashMap T.Text Ps -> Result a) -> Ps -> Result a
 withDictionary _ f (PsDictionary xs) = f xs
 withDictionary expected _ got = typeMismatch expected got

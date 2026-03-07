@@ -9,6 +9,17 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - ghc: "9.6.7"
+            resolver: lts-22.44
+          - ghc: "9.8.4"
+            resolver: lts-23.28
+          - ghc: "9.10.3"
+            resolver: lts-24.33
+          - ghc: "9.12.3"
+            resolver: nightly-2026-03-06
     steps:
       - uses: actions/checkout@v4
 
@@ -20,5 +31,32 @@ jobs:
       - name: Install Stack
         run: curl -sSL https://get.haskellstack.org/ | sh
 
-      - name: Build
-        run: stack build --no-nix --no-system-ghc
+      - name: Cache Stack dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.stack
+          key: stack-${{ matrix.ghc }}-${{ hashFiles('package.yaml') }}
+          restore-keys: stack-${{ matrix.ghc }}-
+
+      - name: Build (GHC ${{ matrix.ghc }})
+        run: >-
+          stack build
+          --resolver ${{ matrix.resolver }}
+          --extra-dep persist-1.0.0.0
+          --no-nix --no-system-ghc
+
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          apt-get update
+          apt-get install -y curl gcc g++ make libgmp-dev libtinfo-dev zlib1g-dev libffi-dev
+
+      - name: Install Stack
+        run: curl -sSL https://get.haskellstack.org/ | sh
+
+      - name: Check sdist
+        run: stack sdist --no-nix --no-system-ghc

@@ -36,19 +36,19 @@ flag dev
 
 library
   exposed-modules:
+      Data.PackStream
+      Data.PackStream.Ps
+      Data.PackStream.Result
+      Data.PackStream.Tags
+      Data.PackStream.Timestamp
       Compat.Binary
       Compat.Prelude
-      Data.PackStream
       Data.PackStream.Assoc
       Data.PackStream.Generic
       Data.PackStream.Get
       Data.PackStream.Get.Internal
       Data.PackStream.Integer
-      Data.PackStream.Ps
       Data.PackStream.Put
-      Data.PackStream.Result
-      Data.PackStream.Tags
-      Data.PackStream.Timestamp
   other-modules:
       Paths_packstream
   hs-source-dirs:

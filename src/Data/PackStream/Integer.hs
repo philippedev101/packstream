@@ -43,6 +43,7 @@ data PSInteger = PSInteger {-# UNPACK #-} !Int64
 -- toW64 :: Int64 -> Word64
 -- toW64 = intCastIso
 
+-- | Types that can be losslessly converted to 'PSInteger'.
 type ToPSInteger :: Type -> Constraint
 class ToPSInteger a where
   toPSInteger :: a -> PSInteger
@@ -236,6 +237,7 @@ putPSInteger (PSInteger i)
 getPSInteger :: Get PSInteger
 getPSInteger = do { tag <- getWord8; tryPSInteger tag id (fail "expected PackStream int") }
 
+-- | Try to decode a 'PSInteger' given a tag byte, applying @f@ on success or falling through to the continuation.
 {-# INLINE tryPSInteger #-}
 tryPSInteger :: Word8 -> (PSInteger -> a) -> Get a -> Get a
 tryPSInteger tag' f cont = case tag' of

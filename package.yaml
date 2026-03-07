@@ -70,6 +70,22 @@ when:
 
 library:
   source-dirs: src
+  exposed-modules:
+    # Public API
+    - Data.PackStream
+    - Data.PackStream.Ps
+    - Data.PackStream.Result
+    - Data.PackStream.Tags
+    - Data.PackStream.Timestamp
+    # Internal (exposed for bolty; not part of the public API)
+    - Compat.Binary
+    - Compat.Prelude
+    - Data.PackStream.Assoc
+    - Data.PackStream.Generic
+    - Data.PackStream.Get
+    - Data.PackStream.Get.Internal
+    - Data.PackStream.Integer
+    - Data.PackStream.Put
   dependencies:
     - bytestring      >= 0.11  && < 0.13
     - deepseq         >= 1.4   && < 1.6

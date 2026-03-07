@@ -7,6 +7,8 @@ import           Compat.Prelude
 
 import           Data.Kind (Type)
 
+-- | Newtype wrapper for associative (dictionary-like) PackStream encoding.
+--
 -- not defined for general Functor for performance reason.
 -- (ie. you would want to write custom instances for each type using specialized mapM-like functions)
 type Assoc :: Type -> Type
