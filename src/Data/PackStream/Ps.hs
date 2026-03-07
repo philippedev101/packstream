@@ -1,18 +1,27 @@
-{-# LANGUAGE DeriveDataTypeable   #-}
-{-# LANGUAGE DeriveGeneric        #-}
-{-# LANGUAGE FlexibleInstances    #-}
 {-# LANGUAGE IncoherentInstances  #-}
-{-# LANGUAGE LambdaCase           #-}
 {-# LANGUAGE OverloadedLists      #-}
-{-# LANGUAGE TypeSynonymInstances #-}
-{-# LANGUAGE OverloadedStrings    #-}
-
 
 -- | Core PackStream AST: the 'Ps' type and the 'PackStream' type class for
 -- converting between Haskell types and PackStream values.
 --
 -- Specification: <https://neo4j.com/docs/bolt/current/packstream/>
-module Data.PackStream.Ps where
+module Data.PackStream.Ps
+    ( -- * Core types
+      Tag
+    , Ps(..)
+    , structFromDict
+    , structureSingleton
+      -- * PackStream class
+    , PackStream(..)
+      -- * Operators
+    , (.:), (.=)
+      -- * Accessors
+    , getPs, putPs
+      -- * Type matching
+    , typeMismatch
+    , withNull, withBoolean, withInteger, withFloat
+    , withBytes, withString, withList, withDictionary
+    ) where
 
 import           Compat.Prelude
 import           Prelude                       hiding (putStr)
@@ -21,6 +30,7 @@ import qualified Data.ByteString               as S
 import qualified Data.ByteString.Lazy          as L
 import qualified Data.ByteString.Short         as SBS
 import qualified Data.HashMap.Strict           as HashMap
+import           Data.Kind                     (Constraint, Type)
 import           Data.List.NonEmpty            (NonEmpty)
 import qualified Data.List.NonEmpty            as NEL
 import qualified Data.Text                     as T
@@ -39,9 +49,11 @@ import           Compat.Binary
 import           TextShow (showt)
 
 
+type Tag :: Type
 type Tag = Word8
 
 -- | A PackStream value. This is the intermediate AST used for serialization.
+type Ps :: Type
 data Ps
   = PsNull
     -- ^ missing or empty value
@@ -59,15 +71,14 @@ data Ps
     -- ^ ordered collection of values
   | PsDictionary !(H.HashMap T.Text Ps)
     -- ^ collection of key-value entries (no order guaranteed)
-  | PsStructure { tag    :: !Tag
-                , fields :: !(V.Vector Ps)
-                -- fields being a Vector is a bit wasteful, but the spec demands it
-                -- in practice there is always just 1 field, which is a dictionary
-                -- Control messages all use dictionaries: https://neo4j.com/docs/bolt/current/bolt/message/#messages
-                -- Datatypes all use dictionaries: https://neo4j.com/docs/bolt/current/bolt/structure-semantics/
-                }
+  | PsStructure !Tag !(V.Vector Ps)
     -- ^ composite value with a type signature
-  deriving (Show, Eq)
+    --
+    -- fields being a Vector is a bit wasteful, but the spec demands it
+    -- in practice there is always just 1 field, which is a dictionary
+    -- Control messages all use dictionaries: https://neo4j.com/docs/bolt/current/bolt/message/#messages
+    -- Datatypes all use dictionaries: https://neo4j.com/docs/bolt/current/bolt/structure-semantics/
+  deriving stock (Show, Eq)
 
 structFromDict :: Tag -> H.HashMap T.Text Ps -> Ps
 structFromDict tag map = PsStructure tag $ V.singleton $ PsDictionary map
@@ -128,6 +139,7 @@ instance Persist Ps where
   put = putPs
 
 -- | Class for converting between PackStream 'Ps's and native Haskell types.
+type PackStream :: Type -> Constraint
 class PackStream a where
   toPs   :: a -> Ps
 
@@ -362,7 +374,7 @@ typeMismatch expected obj = fail $ T.unpack ("PackStream " <> got <> " type cann
       PsInteger _      -> "int"
       PsFloat _        -> "float"
       PsBytes _        -> "bin"
-      PsStructure ty _ -> "structure[" <> showt ty <>"]"
+      PsStructure ty _ -> "structure[" <> showt ty <> "]"
 
 withNull :: T.Text -> Result a -> Ps -> Result a
 withNull _ f PsNull  = f

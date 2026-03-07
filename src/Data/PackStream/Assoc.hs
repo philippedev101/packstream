@@ -1,6 +1,3 @@
-{-# LANGUAGE DeriveDataTypeable         #-}
-{-# LANGUAGE GeneralizedNewtypeDeriving #-}
-
 -- | Internal module. Not part of the public API.
 module Data.PackStream.Assoc (
   Assoc(..)
@@ -8,8 +5,13 @@ module Data.PackStream.Assoc (
 
 import           Compat.Prelude
 
+import           Data.Kind (Type)
+
 -- not defined for general Functor for performance reason.
 -- (ie. you would want to write custom instances for each type using specialized mapM-like functions)
+type Assoc :: Type -> Type
+type role Assoc representational
 newtype Assoc a
   = Assoc { unAssoc :: a }
-  deriving (Show, Read, Eq, Ord, Typeable, NFData)
+  deriving stock (Show, Read, Eq, Ord)
+  deriving newtype NFData

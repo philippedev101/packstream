@@ -1,10 +1,3 @@
-{-# LANGUAGE DeriveDataTypeable #-}
-{-# LANGUAGE DeriveFoldable     #-}
-{-# LANGUAGE DeriveFunctor      #-}
-{-# LANGUAGE DeriveGeneric      #-}
-{-# LANGUAGE DeriveTraversable  #-}
-{-# LANGUAGE OverloadedStrings  #-}
-
 -- | Internal module. Not part of the public API.
 module Data.PackStream.Result
     ( Result(..)
@@ -12,12 +5,15 @@ module Data.PackStream.Result
 
 import           Compat.Prelude
 import qualified Control.Monad.Fail as Fail
+import           Data.Kind (Type)
 import Data.Text
 
 -- | The result of decoding from PackStream
+type Result :: Type -> Type
+type role Result representational
 data Result a = Error Text
               | Success a
-              deriving (Eq, Show, Functor, Typeable, Generic, Foldable, Traversable)
+              deriving stock (Eq, Show, Functor, Generic, Foldable, Traversable)
 
 instance NFData a => NFData (Result a) where
   rnf (Error e)   = rnf e

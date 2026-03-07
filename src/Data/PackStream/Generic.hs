@@ -1,10 +1,3 @@
-{-# LANGUAGE FlexibleContexts     #-}
-{-# LANGUAGE FlexibleInstances    #-}
-{-# LANGUAGE KindSignatures       #-}
-{-# LANGUAGE LambdaCase           #-}
-{-# LANGUAGE ScopedTypeVariables  #-}
-{-# LANGUAGE TypeOperators        #-}
-{-# LANGUAGE TypeSynonymInstances #-}
 {-# LANGUAGE UndecidableInstances #-}
 
 -- | Internal module. Not part of the public API.
@@ -17,6 +10,7 @@ module Data.PackStream.Generic
 
 import           Compat.Prelude
 
+import           Data.Kind (Constraint, Type)
 import           GHC.Generics
 
 import           Data.PackStream.Ps
@@ -28,12 +22,15 @@ genericToPs = gToPs . from
 genericFromPs :: (Generic a, GPackStream (Rep a)) => Ps -> Result a
 genericFromPs x = to <$> gFromPs x
 
+type GenericPackStream :: Type -> Type
+type role GenericPackStream representational
 newtype GenericPackStream a = GenericPackStream a
 
 instance (Generic a, GPackStream (Rep a)) => PackStream (GenericPackStream a) where
   toPs (GenericPackStream a) = genericToPs a
   fromPs a = GenericPackStream <$> genericFromPs a
 
+type GPackStream :: (Type -> Type) -> Constraint
 class GPackStream f where
   gToPs   :: f a -> Ps
   gFromPs :: Ps -> Result (f a)
@@ -69,6 +66,7 @@ instance PackStream a => GPackStream (K1 i a) where
 
 -- Product type packing.
 
+type GProdPack :: (Type -> Type) -> Constraint
 class GProdPack f where
   prodToPs :: f a -> [Ps]
   prodFromPs :: [Ps] -> Result (f a)
@@ -99,6 +97,7 @@ checkSumFromPs size code x
   | otherwise   = fail "invalid encoding for sum type"
 
 
+type GSumPack :: (Type -> Type) -> Constraint
 class GSumPack f where
   sumToPs :: Int64 -> Int64 -> f a -> Ps
   sumFromPs :: Int64 -> Int64 -> Ps -> Result (f a)
@@ -132,10 +131,13 @@ instance {-# OVERLAPPABLE #-} GPackStream a => GSumPack (C1 c a) where
 
 -- Sum size.
 
+type SumSize :: (Type -> Type) -> Constraint
 class SumSize f where
   sumSize :: Tagged f Int64
 
-newtype Tagged (s :: * -> *) b = Tagged { unTagged :: b }
+type Tagged :: (Type -> Type) -> Type -> Type
+type role Tagged phantom representational
+newtype Tagged (s :: Type -> Type) b = Tagged { unTagged :: b }
 
 instance (SumSize a, SumSize b) => SumSize (a :+: b) where
   sumSize = Tagged $ unTagged (sumSize :: Tagged a Int64) +

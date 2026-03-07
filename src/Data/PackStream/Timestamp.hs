@@ -1,4 +1,3 @@
-{-# LANGUAGE DeriveDataTypeable  #-}
 {-# LANGUAGE PatternSynonyms     #-}
 
 -- | Internal module. Not part of the public API.
@@ -20,14 +19,16 @@ module Data.PackStream.Timestamp
 import           Compat.Prelude
 
 import           Data.Fixed
+import           Data.Kind               (Type)
 import qualified Data.Time.Clock         as Time
 import qualified Data.Time.Clock.POSIX   as Time
 
 -- | A PackStream timestamp
 --
 -- The representable range is @[-292277022657-01-27 08:29:52 UTC .. 292277026596-12-04 15:30:07.999999999 UTC]@ with nanosecond precision.
+type PSTimestamp :: Type
 data PSTimestamp = PSTimestamp !Int64 !Word32
-                 deriving (Eq,Ord,Show,Read,Typeable)
+                 deriving stock (Eq, Ord, Show, Read)
 
 instance Bounded PSTimestamp where
   minBound = PSTimestamp minBound 0

@@ -1,6 +1,3 @@
-{-# LANGUAGE LambdaCase #-}
-{-# LANGUAGE NumericUnderscores #-}
-
 -- | Internal module. Not part of the public API.
 module Data.PackStream.Put (
   putNull, putBoolean, putFloat,

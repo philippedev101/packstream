@@ -1,10 +1,4 @@
-{-# LANGUAGE DeriveDataTypeable  #-}
-{-# LANGUAGE LambdaCase          #-}
 {-# LANGUAGE PatternSynonyms     #-}
-{-# LANGUAGE ScopedTypeVariables #-}
-{-# LANGUAGE DerivingStrategies  #-}
-{-# LANGUAGE DerivingVia         #-}
-{-# LANGUAGE DeriveGeneric       #-}
 
 -- | PackStream integer type covering the full @[-2^63, 2^64-1]@ range.
 module Data.PackStream.Integer
@@ -21,6 +15,7 @@ import           Compat.Prelude
 
 import           Control.Exception     (ArithException (DivideByZero, Overflow, Underflow),
                                         throw)
+import           Data.Kind             (Constraint, Type)
 import           TextShow
 import TextShow.Generic
 -- import GHC.Generics
@@ -33,8 +28,9 @@ import           Data.PackStream.Tags
 -- In other words, `PSInteger` provides the union of the value ranges of `Word64` and `Int64`.
 --
 -- This type can be unboxed (i.e. via @{-# UNPACK #-}@).
+type PSInteger :: Type
 data PSInteger = PSInteger {-# UNPACK #-} !Int64
-  deriving (Eq, Ord, Typeable, Generic)
+  deriving stock (Eq, Ord, Generic)
   deriving TextShow via FromGeneric (PSInteger)
 
 -- NOTE: Internal invariant of 'PSInteger'
@@ -47,6 +43,7 @@ data PSInteger = PSInteger {-# UNPACK #-} !Int64
 -- toW64 :: Int64 -> Word64
 -- toW64 = intCastIso
 
+type ToPSInteger :: Type -> Constraint
 class ToPSInteger a where
   toPSInteger :: a -> PSInteger
 
@@ -68,6 +65,7 @@ instance ToPSInteger Word32 where toPSInteger w = PSInteger (intCast w)
 --
 -- > fromPSInteger . toPSInteger == Just
 --
+type FromPSInteger :: Type -> Constraint
 class FromPSInteger a where
   fromPSInteger :: PSInteger -> Maybe a
 
@@ -155,17 +153,17 @@ instance Num PSInteger where
 
   x@(PSInteger _) + y@(PSInteger _) = y + x
   PSInteger y + PSInteger x
-    | y > 0     = if z<0 then PSInteger z else throw Overflow
+    | y > 0     = if z < 0 then PSInteger z else throw Overflow
     | otherwise = PSInteger z
     where
-      z = x+y
+      z = x + y
 
   PSInteger y + PSInteger x
     | x > 0, y > 0, z < 0 = PSInteger z
     | x < 0, y < 0, z > 0 = throw Underflow
     | otherwise           = PSInteger z
     where
-      z = x+y
+      z = x + y
 
   signum (PSInteger _)  = PSInteger 1
   signum (PSInteger v) = PSInteger (signum v)

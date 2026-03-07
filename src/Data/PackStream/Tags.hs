@@ -1,13 +1,49 @@
 {-# LANGUAGE CPP                 #-}
 {-# LANGUAGE PatternSynonyms     #-}
-{-# LANGUAGE ScopedTypeVariables #-}
 
-#if __GLASGOW_HASKELL__ >= 800
-{-# OPTIONS_GHC -Wno-missing-pattern-synonym-signatures #-}
-#endif
 
 -- | Internal module. Not part of the public API.
-module Data.PackStream.Tags where
+module Data.PackStream.Tags
+    ( -- * Masks
+      pattern MASK_HIGH_NIBBLE
+    , pattern MASK_LOW_NIBBLE
+      -- * Null and Boolean
+    , pattern TAG_Null
+    , pattern TAG_false
+    , pattern TAG_true
+      -- * Integers
+    , is_TAG_TINY_INT
+    , pattern TAG_INT_8
+    , pattern TAG_INT_16
+    , pattern TAG_INT_32
+    , pattern TAG_INT_64
+      -- * Float
+    , pattern TAG_Float
+      -- * Byte arrays
+    , pattern TAG_BYTE_ARRAY_8
+    , pattern TAG_BYTE_ARRAY_16
+    , pattern TAG_BYTE_ARRAY_32
+      -- * Strings
+    , pattern TAG_STRING_SHORT
+    , is_TAG_STRING_SHORT
+    , pattern TAG_STRING_8
+    , pattern TAG_STRING_16
+    , pattern TAG_STRING_32
+      -- * Lists
+    , pattern TAG_LIST_SHORT
+    , is_TAG_LIST_SHORT
+    , pattern TAG_LIST_8
+    , pattern TAG_LIST_16
+    , pattern TAG_LIST_32
+      -- * Dictionaries
+    , pattern TAG_DICTIONARY_SHORT
+    , is_TAG_DICTIONARY_SHORT
+    , pattern TAG_DICTIONARY_8
+    , pattern TAG_DICTIONARY_16
+    , pattern TAG_DICTIONARY_32
+      -- * Structures
+    , is_TAG_STRUCTURE
+    ) where
 
 import           Compat.Prelude
 
@@ -106,13 +142,21 @@ pattern XTAG_Timestamp = -1 :: Int8
 
 -}
 
+pattern MASK_HIGH_NIBBLE :: (Eq a, Num a) => a
 pattern MASK_HIGH_NIBBLE = 0xF0
+
+pattern MASK_LOW_NIBBLE :: (Eq a, Num a) => a
 pattern MASK_LOW_NIBBLE  = 0x0F
 
 
 -- https://neo4j.com/docs/bolt/current/packstream/
+pattern TAG_Null :: (Eq a, Num a) => a
 pattern TAG_Null = 0xC0
+
+pattern TAG_false :: (Eq a, Num a) => a
 pattern TAG_false = 0xC2
+
+pattern TAG_true :: (Eq a, Num a) => a
 pattern TAG_true = 0xC3
 
 -- | Test whether tag is a TINY_INT
@@ -120,20 +164,34 @@ is_TAG_TINY_INT :: Word8 -> Bool
 is_TAG_TINY_INT tag = tag <= 0x7F || tag >= 0xF0
 {-# INLINE is_TAG_TINY_INT #-}
 
+pattern TAG_INT_8 :: (Eq a, Num a) => a
 pattern TAG_INT_8  = 0xC8
+
+pattern TAG_INT_16 :: (Eq a, Num a) => a
 pattern TAG_INT_16 = 0xC9
+
+pattern TAG_INT_32 :: (Eq a, Num a) => a
 pattern TAG_INT_32 = 0xCA
+
+pattern TAG_INT_64 :: (Eq a, Num a) => a
 pattern TAG_INT_64 = 0xCB
 
 -- Not supporting this (except for TINY_INT):
 -- Some marker bytes can be used to carry the value of a small integer as well as its type. These markers can be identified by a zero high-order bit (for positive values) or by a high-order nibble containing only ones (for negative values). Specifically, values between 00 and 7F inclusive can be directly translated to and from positive integers with the same value. Similarly, values between F0 and FF inclusive can do the same for negative numbers between -16 and -1.
 
+pattern TAG_Float :: (Eq a, Num a) => a
 pattern TAG_Float = 0xC1
 
+pattern TAG_BYTE_ARRAY_8 :: (Eq a, Num a) => a
 pattern TAG_BYTE_ARRAY_8 = 0xCC
+
+pattern TAG_BYTE_ARRAY_16 :: (Eq a, Num a) => a
 pattern TAG_BYTE_ARRAY_16 = 0xCD
+
+pattern TAG_BYTE_ARRAY_32 :: (Eq a, Num a) => a
 pattern TAG_BYTE_ARRAY_32 = 0xCE
 
+pattern TAG_STRING_SHORT :: (Eq a, Num a) => a
 pattern TAG_STRING_SHORT = 0x80
 
 -- is_TAG_STRING_SHORT :: Word8 -> Bool
@@ -146,10 +204,16 @@ is_TAG_STRING_SHORT t
   | otherwise                      = Nothing
 {-# INLINE is_TAG_STRING_SHORT #-}
 
+pattern TAG_STRING_8 :: (Eq a, Num a) => a
 pattern TAG_STRING_8 = 0xD0
+
+pattern TAG_STRING_16 :: (Eq a, Num a) => a
 pattern TAG_STRING_16 = 0xD1
+
+pattern TAG_STRING_32 :: (Eq a, Num a) => a
 pattern TAG_STRING_32 = 0xD3
 
+pattern TAG_LIST_SHORT :: (Eq a, Num a) => a
 pattern TAG_LIST_SHORT = 0x90
 
 -- is_TAG_LIST_SHORT :: Word8 -> Bool
@@ -162,10 +226,16 @@ is_TAG_LIST_SHORT t
   | otherwise                      = Nothing
 {-# INLINE is_TAG_LIST_SHORT #-}
 
+pattern TAG_LIST_8 :: (Eq a, Num a) => a
 pattern TAG_LIST_8 = 0xD4
+
+pattern TAG_LIST_16 :: (Eq a, Num a) => a
 pattern TAG_LIST_16 = 0xD5
+
+pattern TAG_LIST_32 :: (Eq a, Num a) => a
 pattern TAG_LIST_32 = 0xD6
 
+pattern TAG_DICTIONARY_SHORT :: (Eq a, Num a) => a
 pattern TAG_DICTIONARY_SHORT = 0xA0
 
 -- is_TAG_DICTIONARY_SHORT :: Word8 -> Bool
@@ -179,8 +249,13 @@ is_TAG_DICTIONARY_SHORT t
 {-# INLINE is_TAG_DICTIONARY_SHORT #-}
 
 
+pattern TAG_DICTIONARY_8 :: (Eq a, Num a) => a
 pattern TAG_DICTIONARY_8 = 0xD8
+
+pattern TAG_DICTIONARY_16 :: (Eq a, Num a) => a
 pattern TAG_DICTIONARY_16 = 0xD9
+
+pattern TAG_DICTIONARY_32 :: (Eq a, Num a) => a
 pattern TAG_DICTIONARY_32 = 0xDA
 
 -- is_TAG_STRUCTURE :: Word8 -> Bool

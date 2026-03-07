@@ -1,6 +1,3 @@
-{-# LANGUAGE FlexibleContexts  #-}
-{-# LANGUAGE OverloadedStrings #-}
-
 -- | Compat layer for serialization
 --
 -- Wraps @persist@ library
@@ -29,13 +26,17 @@ import           Compat.Prelude
 
 import qualified Data.ByteString      as BS
 import qualified Data.ByteString.Lazy as BL
+import           Data.Kind            (Type)
 import qualified Data.Text            as T
 
 import           Data.Persist         (Persist(put, get), Get)
 import qualified Data.Persist         as P
 import           GHC.Float            (castDoubleToWord64, castWord64ToDouble)
 
+type Put :: Type
 type Put = P.Put ()
+
+type PutM :: Type -> Type
 type PutM = P.Put
 
 runPut :: Put -> BS.ByteString
