@@ -97,3 +97,24 @@ library:
     - time            >= 1.11  && < 1.15
     - unordered-containers >= 0.2 && < 0.3
     - vector          >= 0.13  && < 0.14
+
+tests:
+  packstream-bolt-test:
+    source-dirs: test
+    main: Main.hs
+    dependencies:
+      - sandwich
+      - packstream-bolt
+      - bytestring      >= 0.11  && < 0.13
+      - text             >= 2.0   && < 2.2
+      - unordered-containers >= 0.2 && < 0.3
+      - vector           >= 0.13  && < 0.14
+      - QuickCheck
+    ghc-options:
+      - -threaded
+      - -rtsopts
+      - -with-rtsopts=-N
+      - -Wno-missing-export-lists
+      - -Wno-missing-local-signatures
+      - -Wno-monomorphism-restriction
+      - -Wno-orphans
