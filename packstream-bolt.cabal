@@ -5,7 +5,7 @@ cabal-version: 1.12
 -- see: https://github.com/sol/hpack
 
 name:           packstream-bolt
-version:        0.1.0.0
+version:        0.1.0.1
 synopsis:       PackStream binary serialization format
 description:    Implementation of the PackStream binary serialization format,
                 used as the wire format by Neo4j's BOLT protocol.
