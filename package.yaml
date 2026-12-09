@@ -1,5 +1,5 @@
 name:                packstream-bolt
-version:             0.1.0.1
+version:             0.1.1.0
 synopsis:            PackStream binary serialization format
 description: |-
   Implementation of the PackStream binary serialization format,
@@ -12,8 +12,8 @@ maintainer:          philippedev101@gmail.com
 copyright:           (c) 2023-2026 philippedev101
 category:            Database, Serialization
 license-file:        LICENSE
-tested-with:         GHC == 9.6.7 || == 9.8.4 || == 9.10.3 || == 9.12.3
-extra-source-files:
+tested-with:         GHC == 9.6.7 || == 9.8.4 || == 9.10.3 || == 9.12.3 || == 9.12.4
+extra-doc-files:
 - readme.md
 - changelog.md
 
@@ -103,13 +103,13 @@ tests:
     source-dirs: test
     main: Main.hs
     dependencies:
-      - sandwich
+      - sandwich         >= 0.2   && < 0.4
       - packstream-bolt
-      - bytestring      >= 0.11  && < 0.13
+      - bytestring       >= 0.11  && < 0.13
       - text             >= 2.0   && < 2.2
       - unordered-containers >= 0.2 && < 0.3
       - vector           >= 0.13  && < 0.14
-      - QuickCheck
+      - QuickCheck       >= 2.14  && < 2.19
     ghc-options:
       - -threaded
       - -rtsopts

@@ -262,7 +262,7 @@ instance PackStream a => PackStream (V.Vector a) where
 
 -- | 'Maybe's are encoded as nullable types, i.e. 'Nothing' is encoded as @nil@.
 --
--- __NOTE__: Encoding nested 'Maybe's or 'Maybe's enclosing types which encode to @nil@ (such as '()') will break round-tripping
+-- __NOTE__: Encoding nested 'Maybe's or 'Maybe's enclosing types which encode to @nil@ (such as @()@) will break round-tripping
 instance PackStream a => PackStream (Maybe a) where
   toPs = \case
     Just a  -> toPs a

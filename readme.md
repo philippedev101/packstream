@@ -123,7 +123,7 @@ Neo4j uses structures for graph types (Node `0x4E`, Relationship `0x52`, Path `0
 
 ## Supported GHC versions
 
-9.6.7, 9.8.4, 9.10.3, 9.12.3
+9.6.7, 9.8.4, 9.10.3, 9.12.3, 9.12.4
 
 ## License
 

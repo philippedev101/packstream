@@ -5,7 +5,7 @@ module Data.PackStream (
   -- ** Lazy 'L.ByteString'
   pack, unpack,
 
-  -- ** Strict 'L.ByteString'
+  -- ** Strict 'S.ByteString'
   pack', unpack',
 
   lookupWithError, fromOneField,
@@ -46,11 +46,11 @@ unpack bs = do
     Error e   -> Left e
 
 
--- | Variant of 'pack' serializing to a strict 'ByteString'
+-- | Variant of 'pack' serializing to a strict 'S.ByteString'.
 pack' :: PackStream a => a -> S.ByteString
 pack' = runPut' . toBinary
 
--- | Variant of 'unpack' serializing to a strict 'ByteString'
+-- | Variant of 'unpack' deserializing from a strict 'S.ByteString'.
 unpack' :: PackStream a => S.ByteString -> Either T.Text a
 unpack' bs = do
   obj <- runGet' bs get

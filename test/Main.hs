@@ -5,8 +5,9 @@ import           Test.Sandwich
 
 import           Control.Exception                (ArithException(..), ErrorCall, evaluate, try)
 import           Control.Monad                    (forM_)
-import           Control.Monad.IO.Class           (liftIO)
+import           Control.Monad.IO.Class           (MonadIO, liftIO)
 import           Data.Int                         (Int64)
+import           Data.Kind                        (Type)
 import           Data.Word                        (Word8)
 import qualified Data.ByteString                  as BS
 import qualified Data.HashMap.Lazy                as H
@@ -22,10 +23,12 @@ import qualified Data.PackStream.Result           as R
 import           Data.PackStream.Integer          (PSInteger, ToPSInteger(..), FromPSInteger(..), fromIntegerTry)
 import           Data.PackStream.Tags             (pattern TAG_STRING_8, pattern TAG_STRING_16, pattern TAG_STRING_32)
 import           Test.QuickCheck                  (Arbitrary(..), Gen, oneof,
-                                                   quickCheckResult, isSuccess,
-                                                   withMaxSuccess, chooseInt)
+                                                   quickCheckWithResult, stdArgs, maxSuccess,
+                                                   isSuccess, chooseInt)
+import qualified Test.QuickCheck                  as QC
 
 
+type SampleSum :: Type
 data SampleSum = SumA | SumB Int64
   deriving stock (Show, Eq, Generic)
 
@@ -62,6 +65,7 @@ instance Arbitrary Ps where
     ]
 
 -- | Assert a QuickCheck result, failing the sandwich test on property failure.
+assertQC :: MonadIO m => QC.Result -> m ()
 assertQC r
   | isSuccess r = pure ()
   | otherwise   = expectationFailure $ "QuickCheck: " <> show r
@@ -195,7 +199,7 @@ quickcheckTests :: TopSpec
 quickcheckTests = describe "QuickCheck: pack/unpack round-trip" $ do
 
   it "Ps round-trips through pack/unpack (1000 cases)" $ do
-    r <- liftIO $ quickCheckResult $ withMaxSuccess 1000 $ \(ps :: Ps) ->
+    r <- liftIO $ quickCheckWithResult stdArgs { maxSuccess = 1000 } $ \(ps :: Ps) ->
       unpack (pack ps) == Right ps
     assertQC r
 
@@ -268,8 +272,8 @@ wireByteTests = describe "PackStream v1 wire-byte specification" $ do
       unpack' (BS.pack [0xC1, 0x3F, 0xF8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]) `shouldBe` Right (PsFloat 1.5)
 
     it "round-trips +Infinity and -Infinity" $ do
-      unpack' (pack' (PsFloat (1/0)))    `shouldBe` Right (PsFloat (1/0))
-      unpack' (pack' (PsFloat ((-1)/0))) `shouldBe` Right (PsFloat ((-1)/0))
+      unpack' (pack' (PsFloat (1 / 0)))      `shouldBe` Right (PsFloat (1 / 0))
+      unpack' (pack' (PsFloat ((-1) / 0)))   `shouldBe` Right (PsFloat ((-1) / 0))
 
   describe "Strings (TINY_STRING, STRING_8, STRING_16, STRING_32 = 0xD2)" $ do
     it "tag constants match PackStream v1 spec (0xD0, 0xD1, 0xD2)" $ do

@@ -1,6 +1,6 @@
 {-# LANGUAGE PatternSynonyms     #-}
 
--- | Internal module. Not part of the public API.
+-- | Helpers for epoch-based PackStream timestamp conversions.
 module Data.PackStream.Timestamp
     ( PSTimestamp
 
