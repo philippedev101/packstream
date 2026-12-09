@@ -79,7 +79,7 @@ mptsToPosixNanoseconds (PSTimestamp s ns) = (toInteger s * 1000000000) + toInteg
 -- >>> mptsToUTCTime (PSTimestamp 0x3ffffffff 999999999)
 -- 2514-05-30 01:53:03.999999999 UTC
 
--- | Convert 'PSTimestamp' into 'Time.UTCTime'
+-- | Convert 'PSTimestamp' into t'Data.Time.Clock.UTCTime'
 mptsToUTCTime :: PSTimestamp -> Time.UTCTime
 mptsToUTCTime = picoseconds2utc . (*1000) . mptsToPosixNanoseconds
 
@@ -100,7 +100,7 @@ utc2picoseconds utc = ps
 picoseconds2utc :: Integer -> Time.UTCTime
 picoseconds2utc ps = Time.posixSecondsToUTCTime (realToFrac (MkFixed ps :: Pico))
 
--- | Convert 'Time.UTCTime' into 'PSTimestamp'
+-- | Convert t'Data.Time.Clock.UTCTime' into 'PSTimestamp'
 --
 -- This conversion can fail (i.e. result in 'Nothing') if either the conversion cannot be performed lossless, either because the range of 'PSTimestamp' was exceeded or because of sub-nanosecond fractions.
 --

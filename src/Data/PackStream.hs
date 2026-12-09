@@ -1,11 +1,11 @@
 -- | PackStream serialization: encode and decode Haskell values to\/from
 -- the Neo4j PackStream binary format.
 module Data.PackStream (
-  -- * Simple interface to pack and unpack msgpack binary
-  -- ** Lazy 'L.ByteString'
+  -- * Simple interface to pack and unpack PackStream binary
+  -- ** Lazy t'Data.ByteString.Lazy.ByteString'
   pack, unpack,
 
-  -- ** Strict 'S.ByteString'
+  -- ** Strict t'Data.ByteString.ByteString'
   pack', unpack',
 
   lookupWithError, fromOneField,
@@ -46,11 +46,11 @@ unpack bs = do
     Error e   -> Left e
 
 
--- | Variant of 'pack' serializing to a strict 'S.ByteString'.
+-- | Variant of 'pack' serializing to a strict t'Data.ByteString.ByteString'.
 pack' :: PackStream a => a -> S.ByteString
 pack' = runPut' . toBinary
 
--- | Variant of 'unpack' deserializing from a strict 'S.ByteString'.
+-- | Variant of 'unpack' deserializing from a strict t'Data.ByteString.ByteString'.
 unpack' :: PackStream a => S.ByteString -> Either T.Text a
 unpack' bs = do
   obj <- runGet' bs get

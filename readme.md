@@ -110,6 +110,7 @@ Neo4j uses structures for graph types (Node `0x4E`, Relationship `0x52`, Path `0
 - `Data.PackStream.Ps` — core `Ps` type, `PackStream` class, operators
 - `Data.PackStream.Result` — `Result` type (`Success`/`Error`)
 - `Data.PackStream.Tags` — wire format tag constants
+- `Data.PackStream.Time` - opt-in `PackStream` instances for `Data.Time`'s `UTCTime`, `Day`, and `TimeOfDay`
 - `Data.PackStream.Timestamp` — helpers for epoch-based temporal conversions
 
 **Internal modules** (exposed but not part of the stable API):

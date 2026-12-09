@@ -24,7 +24,7 @@ genericToPs = gToPs . from
 genericFromPs :: (Generic a, GPackStream (Rep a)) => Ps -> Result a
 genericFromPs x = to <$> gFromPs x
 
--- | Newtype wrapper providing a 'PackStream' instance via 'GHC.Generics'.
+-- | Newtype wrapper providing a 'PackStream' instance via "GHC.Generics".
 type GenericPackStream :: Type -> Type
 type role GenericPackStream representational
 newtype GenericPackStream a = GenericPackStream a

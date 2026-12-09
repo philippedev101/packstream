@@ -8,18 +8,19 @@
 --
 -- The instances are orphan in the strict Haskell sense: the
 -- types ('UTCTime', 'Day', 'TimeOfDay') belong to @time@ and the
--- 'Data.PackStream.Ps.PackStream' class belongs here, so neither
--- side of the instance head is local. They live in this module
--- (and not in @bolty@) so that callers using @lit (someUTCTime)@
--- through @opencypher@ get the right wire encoding without
--- pulling in the full @bolty@ wire stack.
+-- 'PackStream' class belongs here, so neither
+-- side of the instance head is local. They live in a dedicated
+-- opt-in module (not transitively imported by "Data.PackStream")
+-- so callers who want direct 'PackStream' serialization of
+-- "Data.Time" values can import @Data.PackStream.Time ()@ without
+-- forcing orphan instances on downstream packages.
 --
 -- The signature bytes used here (@0x44@ \"DATE\", @0x49@ \"DATETIME\",
--- @0x74@ \"LOCAL TIME\") are Bolt-protocol constants. They mirror
--- the values @Database.Bolty.Value.Helpers@ defines for use by
--- @bolty@'s own struct types. Both copies must agree.
--- /If you change a value here, change it in bolty as well; tests
--- in both packages pin the bytes./
+-- @0x69@ \"DATETIME ZONE ID\", @0x74@ \"LOCAL TIME\") are Bolt-protocol
+-- constants. They mirror the values @Database.Bolty.Value.Helpers@
+-- defines for use by @bolty@'s own struct types. Both copies must agree.
+-- If you change a value here, change it in bolty as well; tests
+-- in both packages pin the bytes.
 --
 -- /Round-trip path/:
 --
@@ -29,18 +30,24 @@
 -- TimeOfDay -> toPs -> PsStructure 0x74 ... -> wire -> ... -> TimeOfDay
 -- @
 --
--- /Precision/: 'UTCTime' is preserved at nanosecond precision
--- (sub-nanosecond fractions are truncated). 'Day' is preserved
--- exactly. 'TimeOfDay' is preserved at nanosecond precision.
+-- /Precision and bounds/: 'UTCTime' is preserved at nanosecond precision
+-- (sub-nanosecond fractions are truncated; seconds outside 'Int64' range
+-- are clamped). 'Day' is preserved exactly within 'Int64' day-offset range
+-- (out-of-range days are clamped). 'TimeOfDay' is preserved at nanosecond
+-- precision within @00:00:00 .. 23:59:59.999999999@ (leap seconds clamp to
+-- @23:59:59.999999999@ so the emitted Bolt @LOCAL TIME@ is always valid).
 module Data.PackStream.Time () where
 
-import           Data.Fixed              (Fixed (..), Pico)
+import           Data.Fixed              (Fixed (..))
 import           Data.Int                (Int64)
 import           Data.PackStream.Ps      (PackStream (..), Ps (..))
+import qualified Data.Text               as T
 import           Data.Time.Calendar      (Day, addDays, diffDays, fromGregorian)
 import           Data.Time.Clock         ( UTCTime
                                          , diffTimeToPicoseconds
+                                         , nominalDiffTimeToSeconds
                                          , picosecondsToDiffTime
+                                         , secondsToNominalDiffTime
                                          )
 import           Data.Time.Clock.POSIX   ( posixSecondsToUTCTime
                                          , utcTimeToPOSIXSeconds
@@ -65,6 +72,12 @@ sigDateTime :: Word8
 sigDateTime = 0x49
 
 
+-- | Tag byte for the Bolt v5+ \"DATETIME ZONE ID\" structure. Mirrors
+-- @bolty@'s @Database.Bolty.Value.Helpers.sigDateTimeZoneId@.
+sigDateTimeZoneId :: Word8
+sigDateTimeZoneId = 0x69
+
+
 -- | Tag byte for the Bolt \"LOCAL TIME\" structure. Mirrors
 -- @bolty@'s @Database.Bolty.Value.Helpers.sigLocalTime@.
 sigLocalTime :: Word8
@@ -72,24 +85,31 @@ sigLocalTime = 0x74
 
 
 -- ----------------------------------------------------------------------
--- UTCTime <-> DateTime structure (sigDateTime, three fields)
+-- UTCTime <-> DateTime / DateTimeZoneId structure (0x49 / 0x69)
 -- ----------------------------------------------------------------------
 
 -- | Maps to Neo4j's @DATETIME@ via the BOLT v5+ (UTC patch) structure:
 -- @(seconds, nanoseconds, tz_offset_seconds)@. A 'UTCTime' is
--- always zero-offset, so we emit @tz_offset_seconds = 0@. On
--- read-back, @seconds@ is already UTC epoch seconds per the Bolt v5+
--- specification, so @tz_offset_seconds@ is validated as an 'Int64'
+-- always zero-offset, so 'toPs' emits @0x49@ with @tz_offset_seconds = 0@
+-- (clamping @seconds@ to 'Int64' bounds on astronomical dates).
+--
+-- On read-back ('fromPs'), both @0x49@ (@DateTime@, fixed offset) and
+-- @0x69@ (@DateTimeZoneId@, named IANA timezone) are accepted. In both
+-- Bolt v5+ structures @seconds@ is already UTC epoch seconds, so the
+-- timezone field is validated ('Int64' for @0x49@, t'Data.Text.Text' for @0x69@)
 -- and not added to @seconds@.
 instance PackStream UTCTime where
   toPs t =
     let p             = utcTimeAsPicos t
         (s, picosNs)  = p `divMod` picosPerSecond
-        ns            = picosNs `div` 1000
+        (s', ns') :: (Int64, Int64)
+          | s < toInteger (minBound :: Int64) = (minBound, 0)
+          | s > toInteger (maxBound :: Int64) = (maxBound, nanosPerSecond - 1)
+          | otherwise                         = (fromInteger s, fromInteger (picosNs `div` 1000))
     in PsStructure sigDateTime $ V.fromList
-         [ toPs (fromInteger s  :: Int64)
-         , toPs (fromInteger ns :: Int64)
-         , toPs (0              :: Int64)
+         [ toPs s'
+         , toPs ns'
+         , toPs (0 :: Int64)
          ]
 
   fromPs (PsStructure t fs)
@@ -97,14 +117,13 @@ instance PackStream UTCTime where
         s    :: Int64 <- fromPs (fs V.! 0)
         ns   :: Int64 <- fromPs (fs V.! 1)
         _off :: Int64 <- fromPs (fs V.! 2)
-        if ns < 0 || ns >= nanosPerSecond
-          then fail ("PackStream UTCTime: nanoseconds out of range: " <> show ns)
-          else do
-            let totalPicos =
-                  toInteger s * picosPerSecond
-                  + toInteger ns * 1000
-            pure (picosAsUTCTime totalPicos)
-  fromPs _ = fail "PackStream UTCTime: expected DateTime structure (sig 0x49)"
+        decodeUtcPair s ns
+    | t == sigDateTimeZoneId, V.length fs == 3 = do
+        s   :: Int64  <- fromPs (fs V.! 0)
+        ns  :: Int64  <- fromPs (fs V.! 1)
+        _tz :: T.Text <- fromPs (fs V.! 2)
+        decodeUtcPair s ns
+  fromPs _ = fail "PackStream UTCTime: expected DateTime (sig 0x49) or DateTimeZoneId (sig 0x69) structure"
 
 
 -- ----------------------------------------------------------------------
@@ -113,10 +132,11 @@ instance PackStream UTCTime where
 
 -- | Maps to Neo4j's @DATE@ via the BOLT @Date@ structure: a single
 -- @days@ field counting days since the Unix epoch (1970-01-01).
+-- Astronomical dates outside 'Int64' day-offset range are clamped on 'toPs'.
 instance PackStream Day where
   toPs d =
     PsStructure sigDate $ V.singleton
-      (toPs (fromInteger (diffDays d unixEpochDay) :: Int64))
+      (toPs (clampInt64 (diffDays d unixEpochDay)))
 
   fromPs (PsStructure t fs)
     | t == sigDate, V.length fs == 1 = do
@@ -133,10 +153,12 @@ instance PackStream Day where
 -- | Maps to Neo4j's @LOCAL TIME@ via the BOLT structure: a single
 -- @nanoseconds@ field counting nanoseconds since midnight.
 -- 'TimeOfDay' covers the @00:00:00 .. 23:59:59.999999999@ range
--- cleanly.
+-- cleanly; leap seconds (60.x) are clamped to @23:59:59.999999999@
+-- on 'toPs' so the emitted Bolt @LOCAL TIME@ is always in range.
 instance PackStream TimeOfDay where
   toPs tod =
-    let nanos = diffTimeToPicoseconds (timeOfDayToTime tod) `div` 1000
+    let rawNanos = diffTimeToPicoseconds (timeOfDayToTime tod) `div` 1000
+        nanos    = min (toInteger nanosPerDay - 1) (max 0 rawNanos)
     in PsStructure sigLocalTime $ V.singleton
          (toPs (fromInteger nanos :: Int64))
 
@@ -152,6 +174,24 @@ instance PackStream TimeOfDay where
 -- ----------------------------------------------------------------------
 -- Helpers
 -- ----------------------------------------------------------------------
+
+decodeUtcPair :: MonadFail m => Int64 -> Int64 -> m UTCTime
+decodeUtcPair s ns
+  | ns < 0 || ns >= nanosPerSecond =
+      fail ("PackStream UTCTime: nanoseconds out of range: " <> show ns)
+  | otherwise =
+      let totalPicos =
+            toInteger s * picosPerSecond
+            + toInteger ns * 1000
+      in pure (picosAsUTCTime totalPicos)
+
+
+clampInt64 :: Integer -> Int64
+clampInt64 n
+  | n < toInteger (minBound :: Int64) = minBound
+  | n > toInteger (maxBound :: Int64) = maxBound
+  | otherwise                         = fromInteger n
+
 
 unixEpochDay :: Day
 unixEpochDay = fromGregorian 1970 1 1
@@ -169,17 +209,14 @@ picosPerSecond :: Integer
 picosPerSecond = 1_000_000_000_000
 
 
--- | Convert a 'UTCTime' to a picosecond count since the Unix
--- epoch. Exploits the 'Pico' newtype RULE in @time@'s
--- @NominalDiffTime@ -> 'Pico' conversion so this is exact, not
--- approximate.
+-- | Convert a 'UTCTime' to an exact picosecond count since the Unix epoch.
 utcTimeAsPicos :: UTCTime -> Integer
 utcTimeAsPicos t =
-  let MkFixed p = (realToFrac (utcTimeToPOSIXSeconds t) :: Pico)
+  let MkFixed p = nominalDiffTimeToSeconds (utcTimeToPOSIXSeconds t)
   in p
 
 
 -- | Inverse of 'utcTimeAsPicos'.
 picosAsUTCTime :: Integer -> UTCTime
 picosAsUTCTime p =
-  posixSecondsToUTCTime (realToFrac (MkFixed p :: Pico))
+  posixSecondsToUTCTime (secondsToNominalDiffTime (MkFixed p))

@@ -711,6 +711,60 @@ timeInstanceTests = describe "PackStream instances for time types" $ do
         R.Success v -> expectationFailure $ "Expected failure for ns=" <> show badNs <> ", got: " <> show v
         R.Error _   -> pure ()
 
+  it "UTCTime fromPs decodes Bolt v5+ DateTimeZoneId (sig 0x69) and validates tz_id" $ do
+    let expected = TimeClock.UTCTime
+                     (TimeCal.fromGregorian 2024 1 15)
+                     (TimeClock.picosecondsToDiffTime 3600_123456789_000)
+        wireZoneId = PsStructure 0x69 $ V.fromList
+                       [ toPs (1705280400  :: Int64)
+                       , toPs (123_456_789 :: Int64)
+                       , PsString "Europe/Amsterdam"
+                       ]
+        badZoneId = PsStructure 0x69 $ V.fromList
+                      [ toPs (1705280400 :: Int64)
+                      , toPs (0          :: Int64)
+                      , toPs (3600       :: Int64)
+                      ]
+    case fromPs wireZoneId :: R.Result TimeClock.UTCTime of
+      R.Success t' -> t' `shouldBe` expected
+      R.Error e    -> expectationFailure (T.unpack e)
+    case fromPs badZoneId :: R.Result TimeClock.UTCTime of
+      R.Success v -> expectationFailure $ "Expected failure for non-Text tz_id, got: " <> show v
+      R.Error _   -> pure ()
+
+  it "TimeOfDay toPs clamps leap seconds to 23:59:59.999999999 so wire stays valid" $ do
+    let leap = TimeLT.TimeOfDay 23 59 60.5
+    case asLocalT (toPs leap) of
+      Just ns -> ns `shouldBe` 86_399_999_999_999
+      Nothing -> expectationFailure "expected LocalTime structure"
+    case fromPs (toPs leap) :: R.Result TimeLT.TimeOfDay of
+      R.Success tod' -> tod' `shouldBe` TimeLT.TimeOfDay 23 59 59.999999999
+      R.Error e      -> expectationFailure (T.unpack e)
+
+  it "UTCTime toPs clamps astronomical timestamps monotonically at Int64 bounds" $ do
+    let farFuture = TimeClock.UTCTime
+                      (TimeCal.addDays (toInteger (maxBound :: Int64) `div` 86400 + 10) (TimeCal.fromGregorian 1970 1 1))
+                      0
+        farPast   = TimeClock.UTCTime
+                      (TimeCal.addDays (toInteger (minBound :: Int64) `div` 86400 - 10) (TimeCal.fromGregorian 1970 1 1))
+                      (TimeClock.picosecondsToDiffTime 500_000_000_000)
+    asDateTime (toPs farFuture) `shouldBe` Just (maxBound, 999_999_999, 0)
+    asDateTime (toPs farPast)   `shouldBe` Just (minBound, 0, 0)
+
+  it "Day toPs clamps astronomical dates instead of wrapping Int64" $ do
+    let farFuture = TimeCal.addDays (toInteger (maxBound :: Int64) + 100) (TimeCal.fromGregorian 1970 1 1)
+        farPast   = TimeCal.addDays (toInteger (minBound :: Int64) - 100) (TimeCal.fromGregorian 1970 1 1)
+    asDate (toPs farFuture) `shouldBe` Just maxBound
+    asDate (toPs farPast)   `shouldBe` Just minBound
+
+  it "UTCTime, Day, and TimeOfDay round-trip through binary wire pack'/unpack'" $ do
+    let t   = TimeClock.UTCTime (TimeCal.fromGregorian 2026 6 4) (TimeClock.picosecondsToDiffTime 123456789000)
+        d   = TimeCal.fromGregorian 2026 6 4
+        tod = TimeLT.TimeOfDay 14 30 45.123456789
+    unpack' (pack' t) `shouldBe` Right t
+    unpack' (pack' d) `shouldBe` Right d
+    unpack' (pack' tod) `shouldBe` Right tod
+
   it "UTCTime, Day, and TimeOfDay fromPs fail cleanly on a wrong tag" $ do
     let bad = PsList V.empty
     case fromPs bad :: R.Result TimeClock.UTCTime of

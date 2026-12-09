@@ -1,5 +1,5 @@
 name:                packstream-bolt
-version:             0.1.1.0
+version:             0.1.2.0
 synopsis:            PackStream binary serialization format
 description: |-
   Implementation of the PackStream binary serialization format,

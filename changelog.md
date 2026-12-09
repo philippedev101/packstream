@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to the
 [Haskell Package Versioning Policy](https://pvp.haskell.org/).
 
+## 0.1.2.0 - 2026-12-09
+
+### Added
+- Opt-in module `Data.PackStream.Time` providing `PackStream` instances for `Data.Time`'s `UTCTime` (encodes Bolt v5+ `DateTime` `0x49`, decodes both `DateTime` `0x49` and `DateTimeZoneId` `0x69` using UTC epoch seconds), `Day` (`Date`, tag `0x44`), and `TimeOfDay` (`LocalTime`, tag `0x74`), with nanosecond bounds validation on decoding and range/leap-second clamping on encoding.
+- Unit and wire round-trip tests for `Data.PackStream.Time` and QuickCheck `Int64`-widening `Num` property tests for `PSInteger` (92 tests total).
+- Enabled unit tests and `--flag dev` (`-Werror`) build checks in CI.
+
+### Fixed
+- Fixed broken cross-package and module-alias Haddock links across library modules (`Data.PackStream`, `Data.PackStream.Put`, `Data.PackStream.Timestamp`, `Data.PackStream.Generic`, `Data.PackStream.Time`, and `Compat.Binary`).
+
 ## 0.1.1.0 - 2026-12-09
 
 ### Added

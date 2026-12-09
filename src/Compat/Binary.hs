@@ -34,7 +34,7 @@ import           Data.Persist         (Persist(put, get), Get)
 import qualified Data.Persist         as P
 import           GHC.Float            (castDoubleToWord64, castWord64ToDouble)
 
--- | The serialization monad (alias for @persist@'s 'P.Put' @()@).
+-- | The serialization monad (alias for @persist@'s t'Data.Persist.Put' @()@).
 type Put :: Type
 type Put = P.Put ()
 
@@ -42,7 +42,7 @@ type Put = P.Put ()
 type PutM :: Type -> Type
 type PutM = P.Put
 
--- | Run a 'Put' action and return a strict 'BS.ByteString'.
+-- | Run a 'Put' action and return a strict t'Data.ByteString.ByteString'.
 runPut :: Put -> BS.ByteString
 runPut = P.runPut
 
@@ -50,17 +50,17 @@ runPut = P.runPut
 runPut' :: Put -> BS.ByteString
 runPut' = P.runPut
 
--- | Run a 'Put' action and return a lazy 'BL.ByteString'.
+-- | Run a 'Put' action and return a lazy t'Data.ByteString.Lazy.ByteString'.
 runPutLazy :: Put -> BL.ByteString
 runPutLazy = P.runPutLazy
 
--- | Run a 'Get' parser on a strict 'BS.ByteString'.
+-- | Run a 'Get' parser on a strict t'Data.ByteString.ByteString'.
 runGet' :: BS.ByteString -> Get a -> Either T.Text a
 runGet' bs g = case P.runGet g bs of
   Left e  -> Left (T.pack e)
   Right x -> Right x
 
--- | Run a 'Get' parser on a lazy 'BL.ByteString'.
+-- | Run a 'Get' parser on a lazy t'Data.ByteString.Lazy.ByteString'.
 runGet :: BL.ByteString -> Get a -> Either T.Text a
 runGet bs g = runGet' (BL.toStrict bs) g
 
@@ -154,12 +154,12 @@ putFloat64be x = P.putBE (castDoubleToWord64 x)
 getFloat64be :: Get Double
 getFloat64be = castWord64ToDouble <$> P.getBE @Word64
 
--- | Deserialize exactly @n@ bytes into a strict 'BS.ByteString'.
+-- | Deserialize exactly @n@ bytes into a strict t'Data.ByteString.ByteString'.
 {-# INLINE getByteString #-}
 getByteString :: Int -> Get BS.ByteString
 getByteString = P.getByteString
 
--- | Serialize a strict 'BS.ByteString' directly into the output.
+-- | Serialize a strict t'Data.ByteString.ByteString' directly into the output.
 {-# INLINE putByteString #-}
 putByteString :: BS.ByteString -> Put
 putByteString = P.putByteString

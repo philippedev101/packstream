@@ -47,7 +47,7 @@ putInteger64 = put . toPSInteger
 putFloat :: Double -> Put
 putFloat d = putWord8 TAG_Float >> putFloat64be d
 
--- | Encode a 'T.Text' as a PackStream UTF-8 string.
+-- | Encode a t'Data.Text.Text' as a PackStream UTF-8 string.
 putString :: T.Text -> Put
 putString t = do
   let bs = T.encodeUtf8 t
@@ -58,7 +58,7 @@ putString t = do
         | otherwise     -> putWord8 TAG_STRING_32 >> putWord32be len
   putByteString bs
 
--- | Encode a 'S.ByteString' as a PackStream byte array.
+-- | Encode a t'Data.ByteString.ByteString' as a PackStream byte array.
 putBytes :: S.ByteString -> Put
 putBytes bs = do
   toSizeM ("putBytes: data exceeds 2^32-1 byte limit of PackStream") (S.length bs) >>= \case
@@ -67,7 +67,7 @@ putBytes bs = do
         | otherwise     -> putWord8 TAG_BYTE_ARRAY_32 >> putWord32be len
   putByteString bs
 
--- | Encode a 'V.Vector' as a PackStream list using the given element encoder.
+-- | Encode a t'Data.Vector.Vector' as a PackStream list using the given element encoder.
 putList :: (a -> Put) -> V.Vector a -> Put
 putList p xs = do
   len <- toSizeM ("putList: data exceeds 2^32-1 element limit of PackStream") (V.length xs)
@@ -85,7 +85,7 @@ putList' len putter = do
         | otherwise     -> putWord8 TAG_LIST_32 >> putWord32be len
   putter
 
--- | Encode a 'H.HashMap' as a PackStream dictionary using the given key and value encoders.
+-- | Encode a t'Data.HashMap.Lazy.HashMap' as a PackStream dictionary using the given key and value encoders.
 putDictionary :: (a -> Put) -> (b -> Put) -> H.HashMap a b -> Put
 putDictionary p q xs = do
   toSizeM "putDictionary: data exceeds 2^32-1 element limit of PackStream" (H.size xs) >>= \case
