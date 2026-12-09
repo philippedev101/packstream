@@ -1,20 +1,37 @@
+{-# LANGUAGE PatternSynonyms #-}
 module Main where
 
 import           Test.Sandwich
 
+import           Control.Exception                (ArithException(..), ErrorCall, evaluate, try)
+import           Control.Monad                    (forM_)
 import           Control.Monad.IO.Class           (liftIO)
 import           Data.Int                         (Int64)
+import           Data.Word                        (Word8)
 import qualified Data.ByteString                  as BS
 import qualified Data.HashMap.Lazy                as H
 import qualified Data.Text                        as T
 import qualified Data.Vector                      as V
+import           GHC.Generics                     (Generic)
 
-import           Data.PackStream                  (pack, unpack)
+import           Compat.Prelude                   (rnf)
+import           Data.PackStream                  (pack, unpack, pack', unpack', PackStream(..))
+import           Data.PackStream.Generic          (GenericPackStream(..))
 import           Data.PackStream.Ps               (Ps(..))
-import           Data.PackStream.Integer          (ToPSInteger(..))
+import qualified Data.PackStream.Result           as R
+import           Data.PackStream.Integer          (PSInteger, ToPSInteger(..), FromPSInteger(..), fromIntegerTry)
+import           Data.PackStream.Tags             (pattern TAG_STRING_8, pattern TAG_STRING_16, pattern TAG_STRING_32)
 import           Test.QuickCheck                  (Arbitrary(..), Gen, oneof,
                                                    quickCheckResult, isSuccess,
                                                    withMaxSuccess, chooseInt)
+
+
+data SampleSum = SumA | SumB Int64
+  deriving stock (Show, Eq, Generic)
+
+instance PackStream SampleSum where
+  toPs = toPs . GenericPackStream
+  fromPs ps = (\(GenericPackStream x) -> x) <$> fromPs ps
 
 
 -- = Helpers
@@ -183,9 +200,367 @@ quickcheckTests = describe "QuickCheck: pack/unpack round-trip" $ do
     assertQC r
 
 
+-- = Wire-byte tests against PackStream v1 specification
+
+wireByteTests :: TopSpec
+wireByteTests = describe "PackStream v1 wire-byte specification" $ do
+
+  describe "Null and Boolean" $ do
+    it "PsNull encodes to 0xC0" $ do
+      pack' PsNull `shouldBe` BS.pack [0xC0]
+      unpack' (BS.pack [0xC0]) `shouldBe` Right PsNull
+
+    it "PsBoolean False encodes to 0xC2" $ do
+      pack' (PsBoolean False) `shouldBe` BS.pack [0xC2]
+      unpack' (BS.pack [0xC2]) `shouldBe` Right (PsBoolean False)
+
+    it "PsBoolean True encodes to 0xC3" $ do
+      pack' (PsBoolean True) `shouldBe` BS.pack [0xC3]
+      unpack' (BS.pack [0xC3]) `shouldBe` Right (PsBoolean True)
+
+  describe "Integers (all 5 width tiers + boundaries)" $ do
+    it "TINY_INT: -16, -1, 0, 42, 127" $ do
+      pack' (PsInteger (-16)) `shouldBe` BS.pack [0xF0]
+      pack' (PsInteger (-1))  `shouldBe` BS.pack [0xFF]
+      pack' (PsInteger 0)     `shouldBe` BS.pack [0x00]
+      pack' (PsInteger 42)    `shouldBe` BS.pack [0x2A]
+      pack' (PsInteger 127)   `shouldBe` BS.pack [0x7F]
+      unpack' (BS.pack [0xF0]) `shouldBe` Right (PsInteger (-16))
+      unpack' (BS.pack [0xFF]) `shouldBe` Right (PsInteger (-1))
+      unpack' (BS.pack [0x00]) `shouldBe` Right (PsInteger 0)
+      unpack' (BS.pack [0x7F]) `shouldBe` Right (PsInteger 127)
+
+    it "INT_8 (0xC8): -128 and -17" $ do
+      pack' (PsInteger (-17))  `shouldBe` BS.pack [0xC8, 0xEF]
+      pack' (PsInteger (-128)) `shouldBe` BS.pack [0xC8, 0x80]
+      unpack' (BS.pack [0xC8, 0xEF]) `shouldBe` Right (PsInteger (-17))
+      unpack' (BS.pack [0xC8, 0x80]) `shouldBe` Right (PsInteger (-128))
+
+    it "INT_16 (0xC9): -32768, -129, 128, 32767" $ do
+      pack' (PsInteger (-129))   `shouldBe` BS.pack [0xC9, 0xFF, 0x7F]
+      pack' (PsInteger (-32768)) `shouldBe` BS.pack [0xC9, 0x80, 0x00]
+      pack' (PsInteger 128)      `shouldBe` BS.pack [0xC9, 0x00, 0x80]
+      pack' (PsInteger 32767)    `shouldBe` BS.pack [0xC9, 0x7F, 0xFF]
+      unpack' (BS.pack [0xC9, 0x00, 0x80]) `shouldBe` Right (PsInteger 128)
+      unpack' (BS.pack [0xC9, 0x80, 0x00]) `shouldBe` Right (PsInteger (-32768))
+
+    it "INT_32 (0xCA): -2147483648, -32769, 32768, 2147483647" $ do
+      pack' (PsInteger (-32769))      `shouldBe` BS.pack [0xCA, 0xFF, 0xFF, 0x7F, 0xFF]
+      pack' (PsInteger (-2147483648)) `shouldBe` BS.pack [0xCA, 0x80, 0x00, 0x00, 0x00]
+      pack' (PsInteger 32768)         `shouldBe` BS.pack [0xCA, 0x00, 0x00, 0x80, 0x00]
+      pack' (PsInteger 2147483647)    `shouldBe` BS.pack [0xCA, 0x7F, 0xFF, 0xFF, 0xFF]
+      unpack' (BS.pack [0xCA, 0x7F, 0xFF, 0xFF, 0xFF]) `shouldBe` Right (PsInteger 2147483647)
+      unpack' (BS.pack [0xCA, 0x80, 0x00, 0x00, 0x00]) `shouldBe` Right (PsInteger (-2147483648))
+
+    it "INT_64 (0xCB): minBound, -2147483649, 2147483648, maxBound" $ do
+      pack' (PsInteger (-2147483649)) `shouldBe` BS.pack [0xCB, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF]
+      pack' (PsInteger 2147483648)    `shouldBe` BS.pack [0xCB, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00]
+      pack' (PsInteger minBound)      `shouldBe` BS.pack [0xCB, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
+      pack' (PsInteger maxBound)      `shouldBe` BS.pack [0xCB, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
+      unpack' (BS.pack [0xCB, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]) `shouldBe` Right (PsInteger minBound)
+      unpack' (BS.pack [0xCB, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]) `shouldBe` Right (PsInteger maxBound)
+
+  describe "Floats (0xC1 IEEE 754 big-endian)" $ do
+    it "encodes 0.0, 1.5, -1.0 with exact IEEE 754 bytes" $ do
+      pack' (PsFloat 0.0)   `shouldBe` BS.pack [0xC1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
+      pack' (PsFloat 1.5)   `shouldBe` BS.pack [0xC1, 0x3F, 0xF8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
+      pack' (PsFloat (-1.0)) `shouldBe` BS.pack [0xC1, 0xBF, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
+      unpack' (BS.pack [0xC1, 0x3F, 0xF8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]) `shouldBe` Right (PsFloat 1.5)
+
+    it "round-trips +Infinity and -Infinity" $ do
+      unpack' (pack' (PsFloat (1/0)))    `shouldBe` Right (PsFloat (1/0))
+      unpack' (pack' (PsFloat ((-1)/0))) `shouldBe` Right (PsFloat ((-1)/0))
+
+  describe "Strings (TINY_STRING, STRING_8, STRING_16, STRING_32 = 0xD2)" $ do
+    it "tag constants match PackStream v1 spec (0xD0, 0xD1, 0xD2)" $ do
+      (TAG_STRING_8 :: Word8)  `shouldBe` 0xD0
+      (TAG_STRING_16 :: Word8) `shouldBe` 0xD1
+      (TAG_STRING_32 :: Word8) `shouldBe` 0xD2
+
+    it "TINY_STRING (0x80..0x8F) for 0 and 15 bytes" $ do
+      pack' (PsString "") `shouldBe` BS.pack [0x80]
+      let s15 = T.replicate 15 "a"
+          bs15 = pack' (PsString s15)
+      BS.head bs15 `shouldBe` 0x8F
+      BS.length bs15 `shouldBe` 16
+      unpack' bs15 `shouldBe` Right (PsString s15)
+
+    it "STRING_8 (0xD0) for 16 and 255 bytes" $ do
+      let s16 = T.replicate 16 "a"
+          bs16 = pack' (PsString s16)
+      BS.take 2 bs16 `shouldBe` BS.pack [0xD0, 0x10]
+      BS.length bs16 `shouldBe` 18
+      unpack' bs16 `shouldBe` Right (PsString s16)
+
+      let s255 = T.replicate 255 "b"
+          bs255 = pack' (PsString s255)
+      BS.take 2 bs255 `shouldBe` BS.pack [0xD0, 0xFF]
+      BS.length bs255 `shouldBe` 257
+      unpack' bs255 `shouldBe` Right (PsString s255)
+
+    it "STRING_16 (0xD1) for 256 and 65,535 bytes" $ do
+      let s256 = T.replicate 256 "c"
+          bs256 = pack' (PsString s256)
+      BS.take 3 bs256 `shouldBe` BS.pack [0xD1, 0x01, 0x00]
+      BS.length bs256 `shouldBe` 259
+      unpack' bs256 `shouldBe` Right (PsString s256)
+
+      let s65535 = T.replicate 65535 "d"
+          bs65535 = pack' (PsString s65535)
+      BS.take 3 bs65535 `shouldBe` BS.pack [0xD1, 0xFF, 0xFF]
+      BS.length bs65535 `shouldBe` 65538
+      unpack' bs65535 `shouldBe` Right (PsString s65535)
+
+    it "STRING_32 (0xD2, NOT 0xD3) for 65,536 and 100,000 bytes" $ do
+      let s65536 = T.replicate 65536 "e"
+          bs65536 = pack' (PsString s65536)
+      BS.take 5 bs65536 `shouldBe` BS.pack [0xD2, 0x00, 0x01, 0x00, 0x00]
+      BS.length bs65536 `shouldBe` 65541
+      unpack' bs65536 `shouldBe` Right (PsString s65536)
+
+      let s100k = T.replicate 100000 "f"
+          bs100k = pack' (PsString s100k)
+      BS.take 5 bs100k `shouldBe` BS.pack [0xD2, 0x00, 0x01, 0x86, 0xA0]
+      BS.length bs100k `shouldBe` 100005
+      unpack' bs100k `shouldBe` Right (PsString s100k)
+
+    it "decodes hand-crafted STRING_32 (0xD2) and rejects reserved 0xD3" $ do
+      let handCrafted = BS.pack [0xD2, 0x00, 0x00, 0x00, 0x05] <> "hello"
+      unpack' handCrafted `shouldBe` Right (PsString "hello")
+      let bad0xD3 = BS.pack [0xD3, 0x00, 0x00, 0x00, 0x05] <> "hello"
+      case (unpack' bad0xD3 :: Either T.Text Ps) of
+        Left _  -> pure ()
+        Right v -> expectationFailure $ "0xD3 is reserved and must fail, got: " <> show v
+
+    it "uses UTF-8 byte length (not character count) for multi-byte strings" $ do
+      -- 5 emoji characters = 20 UTF-8 bytes -> STRING_8 (0xD0 0x14), not TINY_STRING
+      let emojis = T.replicate 5 "\x1F600"
+          encoded = pack' (PsString emojis)
+      BS.take 2 encoded `shouldBe` BS.pack [0xD0, 20]
+      unpack' encoded `shouldBe` Right (PsString emojis)
+
+    it "rejects invalid UTF-8 bytes in string" $ do
+      let invalidUtf8 = BS.pack [0x82, 0xFF, 0xFE]
+      case (unpack' invalidUtf8 :: Either T.Text Ps) of
+        Left _  -> pure ()
+        Right v -> expectationFailure $ "Expected UTF-8 error, got: " <> show v
+
+  describe "Bytes (BYTES_8 = 0xCC, BYTES_16 = 0xCD, BYTES_32 = 0xCE)" $ do
+    it "BYTES_8 (0xCC) for 0 and 255 bytes" $ do
+      pack' (PsBytes BS.empty) `shouldBe` BS.pack [0xCC, 0x00]
+      let b255 = BS.replicate 255 0xAB
+          enc255 = pack' (PsBytes b255)
+      BS.take 2 enc255 `shouldBe` BS.pack [0xCC, 0xFF]
+      unpack' enc255 `shouldBe` Right (PsBytes b255)
+
+    it "BYTES_16 (0xCD) for 256 and 65,535 bytes" $ do
+      let b256 = BS.replicate 256 0xCD
+          enc256 = pack' (PsBytes b256)
+      BS.take 3 enc256 `shouldBe` BS.pack [0xCD, 0x01, 0x00]
+      unpack' enc256 `shouldBe` Right (PsBytes b256)
+
+      let b65535 = BS.replicate 65535 0xEF
+          enc65535 = pack' (PsBytes b65535)
+      BS.take 3 enc65535 `shouldBe` BS.pack [0xCD, 0xFF, 0xFF]
+      unpack' enc65535 `shouldBe` Right (PsBytes b65535)
+
+    it "BYTES_32 (0xCE) for 65,536 bytes" $ do
+      let b65536 = BS.replicate 65536 0x42
+          enc65536 = pack' (PsBytes b65536)
+      BS.take 5 enc65536 `shouldBe` BS.pack [0xCE, 0x00, 0x01, 0x00, 0x00]
+      BS.length enc65536 `shouldBe` 65541
+      unpack' enc65536 `shouldBe` Right (PsBytes b65536)
+
+  describe "Lists (TINY_LIST, LIST_8 = 0xD4, LIST_16 = 0xD5, LIST_32 = 0xD6)" $ do
+    it "TINY_LIST (0x90..0x9F) for 0 and 15 elements" $ do
+      pack' (PsList V.empty) `shouldBe` BS.pack [0x90]
+      let l15 = PsList (V.replicate 15 PsNull)
+          enc15 = pack' l15
+      BS.head enc15 `shouldBe` 0x9F
+      unpack' enc15 `shouldBe` Right l15
+
+    it "LIST_8 (0xD4) for 16 and 255 elements" $ do
+      let l16 = PsList (V.replicate 16 PsNull)
+          enc16 = pack' l16
+      BS.take 2 enc16 `shouldBe` BS.pack [0xD4, 0x10]
+      unpack' enc16 `shouldBe` Right l16
+
+      let l255 = PsList (V.replicate 255 PsNull)
+          enc255 = pack' l255
+      BS.take 2 enc255 `shouldBe` BS.pack [0xD4, 0xFF]
+      unpack' enc255 `shouldBe` Right l255
+
+    it "LIST_16 (0xD5) for 256 and 65,535 elements" $ do
+      let l256 = PsList (V.replicate 256 PsNull)
+          enc256 = pack' l256
+      BS.take 3 enc256 `shouldBe` BS.pack [0xD5, 0x01, 0x00]
+      unpack' enc256 `shouldBe` Right l256
+
+      let l65535 = PsList (V.replicate 65535 PsNull)
+          enc65535 = pack' l65535
+      BS.take 3 enc65535 `shouldBe` BS.pack [0xD5, 0xFF, 0xFF]
+      unpack' enc65535 `shouldBe` Right l65535
+
+    it "LIST_32 (0xD6) for 65,536 elements" $ do
+      let l65536 = PsList (V.replicate 65536 PsNull)
+          enc65536 = pack' l65536
+      BS.take 5 enc65536 `shouldBe` BS.pack [0xD6, 0x00, 0x01, 0x00, 0x00]
+      unpack' enc65536 `shouldBe` Right l65536
+
+  describe "Dictionaries (TINY_DICT, DICT_8 = 0xD8, DICT_16 = 0xD9, DICT_32 = 0xDA)" $ do
+    let mkDict n = PsDictionary $ H.fromList [(T.pack ("k" <> show i), PsInteger (toPSInteger i)) | i <- [0 .. n - 1 :: Int]]
+
+    it "TINY_DICT (0xA0..0xAF) for 0 and 15 entries" $ do
+      pack' (PsDictionary H.empty) `shouldBe` BS.pack [0xA0]
+      let d15 = mkDict 15
+          enc15 = pack' d15
+      BS.head enc15 `shouldBe` 0xAF
+      unpack' enc15 `shouldBe` Right d15
+
+    it "DICTIONARY_8 (0xD8) for 16 and 255 entries" $ do
+      let d16 = mkDict 16
+          enc16 = pack' d16
+      BS.take 2 enc16 `shouldBe` BS.pack [0xD8, 0x10]
+      unpack' enc16 `shouldBe` Right d16
+
+      let d255 = mkDict 255
+          enc255 = pack' d255
+      BS.take 2 enc255 `shouldBe` BS.pack [0xD8, 0xFF]
+      unpack' enc255 `shouldBe` Right d255
+
+    it "DICTIONARY_16 (0xD9) for 256 entries" $ do
+      let d256 = mkDict 256
+          enc256 = pack' d256
+      BS.take 3 enc256 `shouldBe` BS.pack [0xD9, 0x01, 0x00]
+      unpack' enc256 `shouldBe` Right d256
+
+    it "DICTIONARY_32 (0xDA) wire decode and 65,536-entry encode" $ do
+      -- Hand-crafted DICT_32 with 1 entry {"a": 1}
+      let handCrafted = BS.pack [0xDA, 0x00, 0x00, 0x00, 0x01, 0x81, 0x61, 0x01]
+      unpack' handCrafted `shouldBe` Right (PsDictionary (H.singleton "a" (PsInteger 1)))
+
+      let d65536 = mkDict 65536
+          enc65536 = pack' d65536
+      BS.take 5 enc65536 `shouldBe` BS.pack [0xDA, 0x00, 0x01, 0x00, 0x00]
+      unpack' enc65536 `shouldBe` Right d65536
+
+  describe "Structures (0xB0..0xBF)" $ do
+    it "TINY_STRUCT for 0, 1, and 15 fields" $ do
+      pack' (PsStructure 0x02 V.empty) `shouldBe` BS.pack [0xB0, 0x02]
+      pack' (PsStructure 0x44 (V.singleton (PsInteger 1))) `shouldBe` BS.pack [0xB1, 0x44, 0x01]
+      let s15 = PsStructure 0x4E (V.replicate 15 PsNull)
+          enc15 = pack' s15
+      BS.take 2 enc15 `shouldBe` BS.pack [0xBF, 0x4E]
+      unpack' enc15 `shouldBe` Right s15
+
+    it "rejects structures with > 15 fields instead of corrupting marker byte" $ do
+      let s16 = PsStructure 0x4E (V.replicate 16 PsNull)
+      res <- liftIO $ try @ErrorCall $ evaluate (BS.length (pack' s16))
+      case res of
+        Left _  -> pure ()
+        Right n -> expectationFailure $ "Expected error for 16-field structure, got " <> show n <> " bytes"
+
+  describe "Reserved tags and malformed inputs" $ do
+    it "rejects every reserved PackStream v1 marker byte" $ do
+      let reserved = [0xC4..0xC7] <> [0xCF, 0xD3, 0xD7] <> [0xDB..0xEF] :: [Word8]
+      forM_ reserved $ \tag -> do
+        case (unpack' (BS.pack [tag, 0, 0, 0, 0, 0, 0, 0, 0]) :: Either T.Text Ps) of
+          Left _  -> pure ()
+          Right v -> expectationFailure $ "Reserved tag " <> show tag <> " should fail, got: " <> show v
+
+    it "rejects truncated/oversized length headers without OOM" $ do
+      let cases =
+            [ BS.pack [0xD2, 0x7F, 0xFF, 0xFF, 0xFF]  -- STRING_32 huge
+            , BS.pack [0xCE, 0x7F, 0xFF, 0xFF, 0xFF]  -- BYTES_32 huge
+            , BS.pack [0xD6, 0x7F, 0xFF, 0xFF, 0xFF]  -- LIST_32 huge
+            , BS.pack [0xDA, 0x7F, 0xFF, 0xFF, 0xFF]  -- DICT_32 huge
+            ]
+      forM_ cases $ \bs ->
+        case (unpack' bs :: Either T.Text Ps) of
+          Left _  -> pure ()
+          Right v -> expectationFailure $ "Truncated input must fail, got: " <> show v
+
+
+-- = Audit regression tests (PSInteger, 9-tuple, NFData, Generic)
+
+auditRegressionTests :: TopSpec
+auditRegressionTests = describe "PackStream audit regressions" $ do
+
+  describe "PSInteger arithmetic and bounds" $ do
+    it "Bounded maxBound is 2^63-1 (not -1) and minBound is -2^63" $ do
+      toInteger (maxBound :: PSInteger) `shouldBe` 9223372036854775807
+      toInteger (minBound :: PSInteger) `shouldBe` (-9223372036854775808)
+      fromPSInteger (maxBound :: PSInteger) `shouldBe` Just (maxBound :: Int64)
+      fromPSInteger (minBound :: PSInteger) `shouldBe` Just (minBound :: Int64)
+
+    it "fromIntegerTry enforces exact [-2^63, 2^63-1] range" $ do
+      fromIntegerTry (-9223372036854775809) `shouldBe` Left Underflow
+      fromIntegerTry (-9223372036854775808) `shouldBe` Right minBound
+      fromIntegerTry 9223372036854775807    `shouldBe` Right maxBound
+      fromIntegerTry 9223372036854775808    `shouldBe` Left Overflow
+      fromIntegerTry 18446744073709551615   `shouldBe` Left Overflow
+
+    it "Num operations (+, -, *, abs, signum) work properly" $ do
+      ((1 :: PSInteger) + 2) `shouldBe` 3
+      (((-10) :: PSInteger) + 3) `shouldBe` (-7)
+      ((10 :: PSInteger) - 25) `shouldBe` (-15)
+      ((6 :: PSInteger) * 7) `shouldBe` 42
+      (((-6) :: PSInteger) * (-7)) `shouldBe` 42
+      ((0 :: PSInteger) * 0) `shouldBe` 0
+      abs ((-5) :: PSInteger) `shouldBe` 5
+      abs (0 :: PSInteger) `shouldBe` 0
+      signum ((-5) :: PSInteger) `shouldBe` (-1)
+      signum (0 :: PSInteger) `shouldBe` 0
+      signum (5 :: PSInteger) `shouldBe` 1
+
+    it "Num operations throw Overflow/Underflow on out-of-range results" $ do
+      r1 <- liftIO $ try @ArithException $ evaluate ((maxBound :: PSInteger) + 1)
+      r1 `shouldBe` Left Overflow
+      r2 <- liftIO $ try @ArithException $ evaluate ((minBound :: PSInteger) + (-1))
+      r2 `shouldBe` Left Underflow
+      r3 <- liftIO $ try @ArithException $ evaluate ((minBound :: PSInteger) + minBound)
+      r3 `shouldBe` Left Underflow
+      r4 <- liftIO $ try @ArithException $ evaluate ((maxBound :: PSInteger) * 2)
+      r4 `shouldBe` Left Overflow
+      r5 <- liftIO $ try @ArithException $ evaluate (abs (minBound :: PSInteger))
+      r5 `shouldBe` Left Overflow
+      r6 <- liftIO $ try @ArithException $ evaluate (quotRem (minBound :: PSInteger) (-1))
+      r6 `shouldBe` Left Overflow
+      r7 <- liftIO $ try @ArithException $ evaluate (quotRem (1 :: PSInteger) 0)
+      r7 `shouldBe` Left DivideByZero
+
+  describe "9-tuple toBinary header" $ do
+    it "round-trips 9-tuple through pack'/unpack' with list header 0x99" $ do
+      let t9 = (1 :: Int64, 2 :: Int64, 3 :: Int64, 4 :: Int64, 5 :: Int64, 6 :: Int64, 7 :: Int64, 8 :: Int64, 9 :: Int64)
+          enc = pack' t9
+      BS.head enc `shouldBe` 0x99
+      unpack' enc `shouldBe` Right t9
+
+  describe "NFData Ps" $ do
+    it "forces fields inside PsStructure" $ do
+      let s = PsStructure 0x4E (V.singleton (error "boom"))
+      res <- liftIO $ try @ErrorCall $ evaluate (rnf s)
+      case res of
+        Left _   -> pure ()
+        Right () -> expectationFailure "rnf should have forced PsStructure fields"
+
+  describe "GenericPackStream sum tags" $ do
+    it "round-trips valid constructors and rejects negative tag code" $ do
+      fromPs (toPs SumA) `shouldBe` R.Success SumA
+      fromPs (toPs (SumB 42)) `shouldBe` R.Success (SumB 42)
+      case (fromPs (PsInteger (-1)) :: R.Result SampleSum) of
+        R.Error _   -> pure ()
+        R.Success v -> expectationFailure $ "Negative sum tag should fail, got: " <> show v
+      case (fromPs (PsList (V.fromList [PsInteger (-1), PsInteger 42])) :: R.Result SampleSum) of
+        R.Error _   -> pure ()
+        R.Success v -> expectationFailure $ "Negative tagged sum should fail, got: " <> show v
+
+
 -- = Main
 
 main :: IO ()
 main = runSandwichWithCommandLineArgs defaultOptions $ do
   packstreamRoundTripTests
+  wireByteTests
+  auditRegressionTests
   quickcheckTests

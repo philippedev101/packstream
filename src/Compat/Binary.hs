@@ -20,6 +20,7 @@ module Compat.Binary
     , getFloat64be, putFloat64be
 
     , getByteString, putByteString
+    , remaining
     ) where
 
 import           Compat.Prelude
@@ -162,3 +163,8 @@ getByteString = P.getByteString
 {-# INLINE putByteString #-}
 putByteString :: BS.ByteString -> Put
 putByteString = P.putByteString
+
+-- | Number of unread bytes remaining in the input buffer.
+{-# INLINE remaining #-}
+remaining :: Get Int
+remaining = P.remaining

@@ -228,9 +228,9 @@ pattern TAG_STRING_8 = 0xD0
 pattern TAG_STRING_16 :: (Eq a, Num a) => a
 pattern TAG_STRING_16 = 0xD1
 
--- | Tag byte for string with 32-bit length (0xD3).
+-- | Tag byte for string with 32-bit length (0xD2).
 pattern TAG_STRING_32 :: (Eq a, Num a) => a
-pattern TAG_STRING_32 = 0xD3
+pattern TAG_STRING_32 = 0xD2
 
 -- | Base tag byte for short lists with length embedded in the low nibble (0x90).
 pattern TAG_LIST_SHORT :: (Eq a, Num a) => a

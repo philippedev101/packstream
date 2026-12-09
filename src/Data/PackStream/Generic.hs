@@ -91,14 +91,14 @@ instance GPackStream a => GProdPack (M1 t c a) where
 
 checkSumFromPs0 :: GSumPack f => Int64 -> Int64 -> Result (f a)
 checkSumFromPs0 size code
-  | code < size = sumFromPs code size PsNull
-  | otherwise   = fail "invalid encoding for sum type"
+  | code >= 0 && code < size = sumFromPs code size PsNull
+  | otherwise                = fail "invalid encoding for sum type"
 
 
 checkSumFromPs :: (GSumPack f) => Int64 -> Int64 -> Ps -> Result (f a)
 checkSumFromPs size code x
-  | code < size = sumFromPs code size x
-  | otherwise   = fail "invalid encoding for sum type"
+  | code >= 0 && code < size = sumFromPs code size x
+  | otherwise                = fail "invalid encoding for sum type"
 
 
 type GSumPack :: (Type -> Type) -> Constraint

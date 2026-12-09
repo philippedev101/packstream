@@ -127,6 +127,9 @@ tryList g tag f cont = case tag of
   where
     cont' len = do
       len' <- fromSizeM "tryList: data exceeds capacity of Vector" len
+      remBytes <- remaining
+      when (len' > remBytes) $
+        fail "tryList: declared length exceeds remaining input"
       f <$> V.replicateM len' g
 
 -- | Try to decode a dictionary given a tag byte; apply @f@ on success or fall through to the continuation.
@@ -141,8 +144,10 @@ tryDictionary k v tag f cont = case tag of
   where
     cont' len = do
       len' <- fromSizeM "tryDictionary: data exceeds capacity of Vector" len
+      remBytes <- remaining
+      when (len' > remBytes `div` 2) $
+        fail "tryDictionary: declared length exceeds remaining input"
       fmap (f . H.fromList) $ replicateM len' ((,) <$> k <*> v)
-      -- fmap f $ V.replicateM len' ((,) <$> k <*> v)
 
 -- {-# INLINE tryStructure #-}
 -- tryStructure :: Word8 -> (H.HashMap T.Text Ps -> a) -> Get a -> Get a

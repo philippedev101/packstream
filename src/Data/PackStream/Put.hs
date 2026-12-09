@@ -87,14 +87,11 @@ putList' len putter = do
 -- | Encode a 'H.HashMap' as a PackStream dictionary using the given key and value encoders.
 putDictionary :: (a -> Put) -> (b -> Put) -> H.HashMap a b -> Put
 putDictionary p q xs = do
-  let len' = H.size xs
-  if len' > 2_147_483_647 then
-    error "putDictionary: data exceeds 2^32-1 element limit of PackStream"
-  else case len' of
+  toSizeM "putDictionary: data exceeds 2^32-1 element limit of PackStream" (H.size xs) >>= \case
     len | len <= 15     -> putWord8 (TAG_DICTIONARY_SHORT .|. fromIntegral len)
         | len < 0x100   -> putWord8 TAG_DICTIONARY_8  >> putWord8    (fromIntegral len)
         | len < 0x10000 -> putWord8 TAG_DICTIONARY_16 >> putWord16be (fromIntegral len)
-        | otherwise     -> putWord8 TAG_DICTIONARY_32 >> putWord32be (fromIntegral len)
+        | otherwise     -> putWord8 TAG_DICTIONARY_32 >> putWord32be len
   mapM_ (\(a, b) -> p a >> q b) $ H.toList xs
 
 

@@ -1,6 +1,6 @@
 {-# LANGUAGE PatternSynonyms     #-}
 
--- | PackStream integer type covering the full @[-2^63, 2^64-1]@ range.
+-- | PackStream integer type covering the signed 64-bit @[-2^63, 2^63-1]@ range.
 module Data.PackStream.Integer
     ( PSInteger
     , ToPSInteger(..)
@@ -24,24 +24,13 @@ import           Compat.Binary
 import           Data.PackStream.Tags
 
 
--- | Integer type that represents the value range of integral numbers in PackStream; i.e. \( \left[ -2^{63}, 2^{64}-1 \right] \).
--- In other words, `PSInteger` provides the union of the value ranges of `Word64` and `Int64`.
+-- | Integer type that represents the value range of integral numbers in PackStream; i.e. \( \left[ -2^{63}, 2^{63}-1 \right] \).
 --
 -- This type can be unboxed (i.e. via @{-# UNPACK #-}@).
 type PSInteger :: Type
 data PSInteger = PSInteger {-# UNPACK #-} !Int64
   deriving stock (Eq, Ord, Generic)
   deriving TextShow via FromGeneric (PSInteger)
-
--- NOTE: Internal invariant of 'PSInteger'
---
--- 'isW64' MUST be true IFF the value range of `Int64` cannot represent the semantic value of 'value'
---
--- Consequently, when 'isW64' is true, 'value :: Int64' must be negative.
-
--- NB: only valid if isW64 is true
--- toW64 :: Int64 -> Word64
--- toW64 = intCastIso
 
 -- | Types that can be losslessly converted to 'PSInteger'.
 type ToPSInteger :: Type -> Constraint
@@ -108,16 +97,14 @@ instance FromPSInteger Int8 where
 
 instance Bounded PSInteger where
   minBound = PSInteger minBound
-  maxBound = PSInteger  (-1) -- this is why we can't autoderive
+  maxBound = PSInteger maxBound
 
 instance Enum PSInteger where
   toEnum i = PSInteger (toEnum i)
-  -- fromEnum (PSInteger i)  = fromEnum (toW64 i)
   fromEnum (PSInteger i) = fromEnum i
 
 instance Show PSInteger where
   showsPrec p (PSInteger v) = showsPrec p v
-  -- showsPrec p (PSInteger  v) = showsPrec p (toW64 v)
 
 instance Read PSInteger where
   readsPrec p s = [ (i, rest) | (j, rest) <- readsPrec p s, Right i <- [fromIntegerTry j] ]
@@ -130,79 +117,56 @@ instance NFData PSInteger where
 -- Will return @'Left' 'Underflow'@ or @'Left' 'Overflow'@ respectively if out of range
 fromIntegerTry :: Integer -> Either ArithException PSInteger
 fromIntegerTry i
-  | i <  toInteger (minBound :: Int64)  = Left Underflow
-  | i <= toInteger (maxBound :: Int64)  = Right $! PSInteger (fromInteger i)
-  | i <= toInteger (maxBound :: Word64) = Right $! PSInteger (fromInteger i)
-  | otherwise = Left Overflow
+  | i < toInteger (minBound :: Int64) = Left Underflow
+  | i > toInteger (maxBound :: Int64) = Left Overflow
+  | otherwise                         = Right $! PSInteger (fromInteger i)
 
 -- | This instance will throw the respective arithmetic 'Underflow' and 'Overflow' exception if the range of 'PSInteger' is exceeded.
 instance Num PSInteger where
-  fromInteger i = either throw id (fromIntegerTry i)
+  -- Note: like 'Int64', @2^63@ maps to 'minBound' so that the Haskell literal
+  -- @-9223372036854775808@ (desugared as @negate (fromInteger 9223372036854775808)@
+  -- without @-XNegativeLiterals@) evaluates to 'minBound'. Use 'fromIntegerTry'
+  -- for strict @[-2^63, 2^63-1]@ bounds checking.
+  fromInteger i
+    | i == toInteger (maxBound :: Int64) + 1 = PSInteger minBound
+    | otherwise                              = either throw id (fromIntegerTry i)
 
-  negate (PSInteger v)
-    | v == minBound = PSInteger v -- NB: for the usual twos complement integers, `negate minBound == minBound`
-    | otherwise     = PSInteger (negate v)
-  negate (PSInteger v)
-    | v == minBound = PSInteger v
-    | otherwise     = throw Underflow
+  negate (PSInteger v) = PSInteger (negate v)
 
-  -- addition
-  PSInteger 0 + x = x
-  x + PSInteger 0 = x
-
-  PSInteger _  + PSInteger  _ = throw Overflow
-
-  x@(PSInteger _) + y@(PSInteger _) = y + x
-  PSInteger y + PSInteger x
-    | y > 0     = if z < 0 then PSInteger z else throw Overflow
-    | otherwise = PSInteger z
+  PSInteger x + PSInteger y
+    | x > 0 && y > 0 && z < 0  = throw Overflow
+    | x < 0 && y < 0 && z >= 0 = throw Underflow
+    | otherwise                = PSInteger z
     where
       z = x + y
 
-  PSInteger y + PSInteger x
-    | x > 0, y > 0, z < 0 = PSInteger z
-    | x < 0, y < 0, z > 0 = throw Underflow
-    | otherwise           = PSInteger z
-    where
-      z = x + y
+  PSInteger x - PSInteger y
+    | y == minBound =
+        if x < 0
+          then PSInteger (x - y)
+          else throw Overflow
+    | otherwise = PSInteger x + PSInteger (negate y)
 
-  signum (PSInteger _)  = PSInteger 1
+  x * y = either throw id (fromIntegerTry (toInteger x * toInteger y))
+
   signum (PSInteger v) = PSInteger (signum v)
 
-  abs v@(PSInteger _) = v
-  abs v0@(PSInteger v)
-    | v >= 0 = v0
-    | v == minBound = PSInteger  v
-    | otherwise     = PSInteger (negate v)
-
-
-  PSInteger _  * PSInteger _ = throw Overflow
-  PSInteger 0  * PSInteger _     = PSInteger 0
-  PSInteger 1  * x                 = x
-  PSInteger _      * PSInteger 0 = PSInteger 0
-  x                  * PSInteger 1 = x
-
-  -- cheat
-  x * y = fromInteger (toInteger x * toInteger y)
+  abs (PSInteger v)
+    | v == minBound = throw Overflow
+    | otherwise     = PSInteger (abs v)
 
 instance Real PSInteger where
   toRational (PSInteger i) = toRational i
-  -- toRational (PSInteger u)  = toRational (toW64 u)
 
 instance Integral PSInteger where
   toInteger (PSInteger i) = toInteger i
-  -- toInteger (PSInteger u)  = toInteger (toW64 u)
 
   quotRem _ (PSInteger 0)    = throw DivideByZero
-  quotRem x (PSInteger 1)    = (x, PSInteger 0)
-  quotRem x (PSInteger (-1)) = (negate x, PSInteger 0)
-
+  quotRem (PSInteger x) (PSInteger (-1))
+    | x == minBound          = throw Overflow
+    | otherwise              = (PSInteger (negate x), PSInteger 0)
   quotRem (PSInteger x) (PSInteger y)
-    | (x',y') <- quotRem x y = (PSInteger x', PSInteger y')
-
-  -- cheat
-  quotRem x y
-    | (x',y') <- quotRem (toInteger x) (toInteger y) = (fromInteger x', fromInteger y')
+    | (x', y') <- quotRem x y = (PSInteger x', PSInteger y')
 
 ----------------------------------------------------------------------------
 

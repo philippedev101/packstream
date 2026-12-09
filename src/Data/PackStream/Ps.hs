@@ -103,9 +103,10 @@ k .= a = (PsString k, toPs a)
 
 instance NFData Ps where
   rnf obj = case obj of
-    PsList a -> rnf a
-    PsDictionary   m -> rnf m
-    _             -> ()
+    PsList a         -> rnf a
+    PsDictionary m   -> rnf m
+    PsStructure _ fs -> rnf fs
+    _                -> ()
 
 -- | Decode any PackStream value from the binary stream.
 getPs :: Get Ps
@@ -136,6 +137,8 @@ putPs = \case
   PsDictionary m -> putDictionary putString putPs m
   PsStructure t fs -> do
     let nfields = V.length fs
+    when (nfields > 15) $
+      error ("putPs: PackStream structures support at most 15 fields, got " ++ show nfields)
     putWord8 (0xB0 .|. fromIntegral nfields)
     putWord8 t
     V.mapM_ putPs fs
@@ -365,7 +368,7 @@ instance (PackStream a1, PackStream a2, PackStream a3, PackStream a4, PackStream
 
 instance (PackStream a1, PackStream a2, PackStream a3, PackStream a4, PackStream a5, PackStream a6, PackStream a7, PackStream a8, PackStream a9) => PackStream (a1, a2, a3, a4, a5, a6, a7, a8, a9) where
   toPs (a1, a2, a3, a4, a5, a6, a7, a8, a9) = PsList [toPs a1, toPs a2, toPs a3, toPs a4, toPs a5, toPs a6, toPs a7, toPs a8, toPs a9]
-  toBinary (a1, a2, a3, a4, a5, a6, a7, a8, a9) = putList' 8 $ do { toBinary a1; toBinary a2; toBinary a3; toBinary a4; toBinary a5; toBinary a6; toBinary a7; toBinary a8; toBinary a9 }
+  toBinary (a1, a2, a3, a4, a5, a6, a7, a8, a9) = putList' 9 $ do { toBinary a1; toBinary a2; toBinary a3; toBinary a4; toBinary a5; toBinary a6; toBinary a7; toBinary a8; toBinary a9 }
   fromPs (PsList [a1, a2, a3, a4, a5, a6, a7, a8, a9]) = (,,,,,,,,) <$> fromPs a1 <*> fromPs a2 <*> fromPs a3 <*> fromPs a4 <*> fromPs a5 <*> fromPs a6 <*> fromPs a7 <*> fromPs a8 <*> fromPs a9
   fromPs obj = typeMismatch "9-tuple" obj
 
