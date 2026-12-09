@@ -76,6 +76,7 @@ library:
     - Data.PackStream.Ps
     - Data.PackStream.Result
     - Data.PackStream.Tags
+    - Data.PackStream.Time
     - Data.PackStream.Timestamp
     # Internal (exposed for bolty; not part of the public API)
     - Compat.Binary
@@ -107,6 +108,7 @@ tests:
       - packstream-bolt
       - bytestring       >= 0.11  && < 0.13
       - text             >= 2.0   && < 2.2
+      - time             >= 1.11  && < 1.15
       - unordered-containers >= 0.2 && < 0.3
       - vector           >= 0.13  && < 0.14
       - QuickCheck       >= 2.14  && < 2.19

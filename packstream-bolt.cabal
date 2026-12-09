@@ -40,6 +40,7 @@ library
       Data.PackStream.Ps
       Data.PackStream.Result
       Data.PackStream.Tags
+      Data.PackStream.Time
       Data.PackStream.Timestamp
       Compat.Binary
       Compat.Prelude
@@ -127,6 +128,7 @@ test-suite packstream-bolt-test
     , packstream-bolt
     , sandwich >=0.2 && <0.4
     , text >=2.0 && <2.2
+    , time >=1.11 && <1.15
     , unordered-containers ==0.2.*
     , vector ==0.13.*
   default-language: GHC2021

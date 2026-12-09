@@ -22,6 +22,10 @@ import           Data.PackStream.Ps               (Ps(..))
 import qualified Data.PackStream.Result           as R
 import           Data.PackStream.Integer          (PSInteger, ToPSInteger(..), FromPSInteger(..), fromIntegerTry)
 import           Data.PackStream.Tags             (pattern TAG_STRING_8, pattern TAG_STRING_16, pattern TAG_STRING_32)
+import           Data.PackStream.Time             ()
+import qualified Data.Time.Calendar               as TimeCal
+import qualified Data.Time.Clock                  as TimeClock
+import qualified Data.Time.LocalTime              as TimeLT
 import           Test.QuickCheck                  (Arbitrary(..), Gen, oneof,
                                                    quickCheckWithResult, stdArgs, maxSuccess,
                                                    isSuccess, chooseInt)
@@ -533,6 +537,27 @@ auditRegressionTests = describe "PackStream audit regressions" $ do
       r7 <- liftIO $ try @ArithException $ evaluate (quotRem (1 :: PSInteger) 0)
       r7 `shouldBe` Left DivideByZero
 
+    it "negate of minBound wraps to minBound and subtraction edge cases work" $ do
+      negate (minBound :: PSInteger) `shouldBe` (minBound :: PSInteger)
+      ((0 :: PSInteger) - 3) `shouldBe` (-3)
+      ((5 :: PSInteger) - 0) `shouldBe` 5
+
+    it "addition agrees with Int64 widening on 1000 random pairs" $ do
+      r <- liftIO $ quickCheckWithResult stdArgs { maxSuccess = 1000 } $ \(a :: Int64) (b :: Int64) ->
+        let sumI = toInteger a + toInteger b
+            fits = sumI <= toInteger (maxBound :: Int64)
+                   && sumI >= toInteger (minBound :: Int64)
+        in not fits || (toPSInteger a + toPSInteger b == toPSInteger (a + b))
+      assertQC r
+
+    it "multiplication agrees with Int64 widening on 1000 random pairs" $ do
+      r <- liftIO $ quickCheckWithResult stdArgs { maxSuccess = 1000 } $ \(a :: Int64) (b :: Int64) ->
+        let prod = toInteger a * toInteger b
+            fits = prod <= toInteger (maxBound :: Int64)
+                   && prod >= toInteger (minBound :: Int64)
+        in not fits || (toPSInteger a * toPSInteger b == toPSInteger (a * b))
+      assertQC r
+
   describe "9-tuple toBinary header" $ do
     it "round-trips 9-tuple through pack'/unpack' with list header 0x99" $ do
       let t9 = (1 :: Int64, 2 :: Int64, 3 :: Int64, 4 :: Int64, 5 :: Int64, 6 :: Int64, 7 :: Int64, 8 :: Int64, 9 :: Int64)
@@ -560,6 +585,145 @@ auditRegressionTests = describe "PackStream audit regressions" $ do
         R.Success v -> expectationFailure $ "Negative tagged sum should fail, got: " <> show v
 
 
+-- = Time PackStream instances (Data.PackStream.Time)
+
+timeInstanceTests :: TopSpec
+timeInstanceTests = describe "PackStream instances for time types" $ do
+  let
+    asDateTime :: Ps -> Maybe (Int64, Int64, Int64)
+    asDateTime (PsStructure 0x49 fs) | V.length fs == 3 =
+      case (fs V.! 0, fs V.! 1, fs V.! 2) of
+        (PsInteger s, PsInteger ns, PsInteger o) ->
+          Just (fromIntegral s, fromIntegral ns, fromIntegral o)
+        _ -> Nothing
+    asDateTime _ = Nothing
+
+    asDate :: Ps -> Maybe Int64
+    asDate (PsStructure 0x44 fs) | V.length fs == 1 =
+      case fs V.! 0 of
+        PsInteger d -> Just (fromIntegral d)
+        _ -> Nothing
+    asDate _ = Nothing
+
+    asLocalT :: Ps -> Maybe Int64
+    asLocalT (PsStructure 0x74 fs) | V.length fs == 1 =
+      case fs V.! 0 of
+        PsInteger ns -> Just (fromIntegral ns)
+        _ -> Nothing
+    asLocalT _ = Nothing
+
+  it "UTCTime encodes as a DateTime structure (tag 0x49, three Int64 fields)" $ do
+    let t = TimeClock.UTCTime
+              (TimeCal.fromGregorian 2024 1 15)
+              (TimeClock.secondsToDiffTime 3600)
+    case asDateTime (toPs t) of
+      Just (s, ns, o) -> do
+        ns `shouldBe` 0
+        o  `shouldBe` 0
+        -- 2024-01-15 00:00 UTC + 1h = 1705280400 seconds.
+        s  `shouldBe` 1705280400
+      Nothing -> expectationFailure "expected DateTime structure"
+
+  it "UTCTime round-trips (whole seconds)" $ do
+    let t = TimeClock.UTCTime
+              (TimeCal.fromGregorian 2026 6 4)
+              (TimeClock.secondsToDiffTime 12345)
+    case fromPs (toPs t) :: R.Result TimeClock.UTCTime of
+      R.Success t' -> t' `shouldBe` t
+      R.Error e    -> expectationFailure (T.unpack e)
+
+  it "UTCTime round-trips with nanosecond precision" $ do
+    let t = TimeClock.UTCTime
+              (TimeCal.fromGregorian 2026 1 1)
+              (TimeClock.picosecondsToDiffTime 123456789000)
+    case fromPs (toPs t) :: R.Result TimeClock.UTCTime of
+      R.Success t' -> t' `shouldBe` t
+      R.Error e    -> expectationFailure (T.unpack e)
+
+  it "UTCTime round-trips pre-1970 timestamps with nanoseconds" $ do
+    let t = TimeClock.UTCTime
+              (TimeCal.fromGregorian 1969 12 31)
+              (TimeClock.picosecondsToDiffTime 86399_250000000_000)
+    case asDateTime (toPs t) of
+      Just (s, ns, o) -> do
+        s  `shouldBe` (-1)
+        ns `shouldBe` 250_000_000
+        o  `shouldBe` 0
+      Nothing -> expectationFailure "expected DateTime structure"
+    case fromPs (toPs t) :: R.Result TimeClock.UTCTime of
+      R.Success t' -> t' `shouldBe` t
+      R.Error e    -> expectationFailure (T.unpack e)
+
+  it "UTCTime fromPs treats Bolt v5+ DateTime seconds as UTC (does not shift by tz_offset_seconds)" $ do
+    -- 2024-01-15T01:00:00Z rendered with +02:00 offset:
+    -- In Bolt v5+ (0x49), seconds is already UTC epoch (1705280400) regardless of tz_offset_seconds.
+    let expected = TimeClock.UTCTime
+                     (TimeCal.fromGregorian 2024 1 15)
+                     (TimeClock.secondsToDiffTime 3600)
+        wireWithOffset = PsStructure 0x49 $ V.fromList
+                           [ toPs (1705280400 :: Int64)
+                           , toPs (0          :: Int64)
+                           , toPs (7200       :: Int64)
+                           ]
+    case fromPs wireWithOffset :: R.Result TimeClock.UTCTime of
+      R.Success t' -> t' `shouldBe` expected
+      R.Error e    -> expectationFailure (T.unpack e)
+
+  it "UTCTime fromPs rejects out-of-range nanoseconds" $ do
+    forM_ [-1 :: Int64, 1_000_000_000] $ \badNs -> do
+      let bad = PsStructure 0x49 $ V.fromList
+                  [ toPs (1705280400 :: Int64)
+                  , toPs badNs
+                  , toPs (0          :: Int64)
+                  ]
+      case fromPs bad :: R.Result TimeClock.UTCTime of
+        R.Success v -> expectationFailure $ "Expected failure for ns=" <> show badNs <> ", got: " <> show v
+        R.Error _   -> pure ()
+
+  it "Day encodes as a Date structure (tag 0x44, single Int64 field)" $ do
+    let d = TimeCal.fromGregorian 2024 1 15
+    case asDate (toPs d) of
+      Just n  -> n `shouldBe` 19737  -- days 1970-01-01 .. 2024-01-15
+      Nothing -> expectationFailure "expected Date structure"
+
+  it "Day round-trips (post-epoch and pre-epoch)" $ do
+    forM_ [TimeCal.fromGregorian 2026 6 4, TimeCal.fromGregorian 1960 2 29] $ \d ->
+      case fromPs (toPs d) :: R.Result TimeCal.Day of
+        R.Success d' -> d' `shouldBe` d
+        R.Error e    -> expectationFailure (T.unpack e)
+
+  it "TimeOfDay encodes as a LocalTime structure (tag 0x74, ns-since-midnight)" $ do
+    let tod = TimeLT.TimeOfDay 14 30 45.5
+    case asLocalT (toPs tod) of
+      Just ns -> ns `shouldBe` 52245500000000
+      Nothing -> expectationFailure "expected LocalTime structure"
+
+  it "TimeOfDay round-trips" $ do
+    let tod = TimeLT.TimeOfDay 14 30 45.123456
+    case fromPs (toPs tod) :: R.Result TimeLT.TimeOfDay of
+      R.Success tod' -> tod' `shouldBe` tod
+      R.Error e      -> expectationFailure (T.unpack e)
+
+  it "TimeOfDay fromPs rejects out-of-range nanoseconds" $ do
+    forM_ [-1 :: Int64, 86_400_000_000_000] $ \badNs -> do
+      let bad = PsStructure 0x74 $ V.singleton (toPs badNs)
+      case fromPs bad :: R.Result TimeLT.TimeOfDay of
+        R.Success v -> expectationFailure $ "Expected failure for ns=" <> show badNs <> ", got: " <> show v
+        R.Error _   -> pure ()
+
+  it "UTCTime, Day, and TimeOfDay fromPs fail cleanly on a wrong tag" $ do
+    let bad = PsList V.empty
+    case fromPs bad :: R.Result TimeClock.UTCTime of
+      R.Success _ -> expectationFailure "expected Failure for UTCTime on wrong shape"
+      R.Error _   -> pure ()
+    case fromPs bad :: R.Result TimeCal.Day of
+      R.Success _ -> expectationFailure "expected Failure for Day on wrong shape"
+      R.Error _   -> pure ()
+    case fromPs bad :: R.Result TimeLT.TimeOfDay of
+      R.Success _ -> expectationFailure "expected Failure for TimeOfDay on wrong shape"
+      R.Error _   -> pure ()
+
+
 -- = Main
 
 main :: IO ()
@@ -568,3 +732,4 @@ main = runSandwichWithCommandLineArgs defaultOptions $ do
   wireByteTests
   auditRegressionTests
   quickcheckTests
+  timeInstanceTests
