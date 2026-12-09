@@ -5,3 +5,5 @@
 *.ps
 *.svg
 hie.yaml
+dist-newstyle/
+test_runs/

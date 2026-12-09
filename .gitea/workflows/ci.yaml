@@ -45,6 +45,21 @@ jobs:
           --extra-dep persist-1.0.0.0
           --no-nix --no-system-ghc
 
+      - name: Run unit tests
+        run: >-
+          stack test
+          --resolver ${{ matrix.resolver }}
+          --extra-dep persist-1.0.0.0
+          --no-nix --no-system-ghc
+
+      - name: Build with --flag dev (-Werror)
+        run: >-
+          stack build packstream-bolt --test --no-run-tests
+          --flag packstream-bolt:dev
+          --resolver ${{ matrix.resolver }}
+          --extra-dep persist-1.0.0.0
+          --no-nix --no-system-ghc
+
   sdist:
     runs-on: ubuntu-latest
     steps:
