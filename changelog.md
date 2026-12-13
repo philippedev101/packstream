@@ -6,6 +6,45 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to the
 [Haskell Package Versioning Policy](https://pvp.haskell.org/).
 
+## 0.2.0.0 - 2026-12-13
+
+This major release overhauls `packstream-bolt` into a strict, minimal-dependency PackStream v1 library with construction-time safety, typed decoding errors, bounded wire parsing, and lower memory usage. It drops the unmaintained `persist` backend (eliminating `allow-newer` overrides on GHC 9.12+), removes Bolt-layer and MessagePack-leftover modules, and replaces untyped string errors and partial runtime `error` calls with structured `Either PackStreamError` results.
+
+### Breaking
+
+- Replaced `PsInteger !PSInteger` with `PsInteger {-# UNPACK #-} !Int64` and removed `Data.PackStream.Integer` (`PSInteger`, `ToPSInteger`, `FromPSInteger`, `fromIntegerTry`). PackStream v1 integers are strictly signed 64-bit, so `Int64` is the canonical representation and narrowing instances (`Int8`, `Int16`, `Int32`, `Int`, `Word8`, `Word16`, `Word32`) validate bounds via `Data.Bits.toIntegralSized` and report `IntOutOfRange`.
+- Made `PsStructure` a read-only pattern synonym backed by an internal validated wrapper (`0 <= fields <= 15`) with a `COMPLETE` pragma so structures exceeding PackStream v1's 15-field wire limit cannot be constructed. Construct structures with `structure0`..`structure8`, `structFromDict`, or checked `mkStructure`.
+- Replaced `Data.PackStream.Result` (`Result`) and `Either Text` wire errors with a typed `PackStreamError` ADT (`Data.PackStream.Error`) implementing `Eq`, `Show`, `Exception`, and `NFData`; all decoding APIs now return `Either PackStreamError a`.
+- Replaced the `toBinary :: a -> Put` method on `PackStream` with `toBuilder :: a -> Data.ByteString.Builder.Builder`.
+- Enforced strict trailing-byte rejection in `unpack` / `unpack'` (returning `Left (TrailingBytes n)`) and bounded container nesting depth (default 128 via `DecodeLimits`, returning `Left (DepthLimitExceeded limit)`).
+- Switched `PsDictionary` and `PackStream (HashMap Text v)` from `Data.HashMap.Lazy` to strict `Data.HashMap.Strict`.
+- Removed `{-# LANGUAGE IncoherentInstances #-}`, `PackStream String` (use `Text`), `PackStream ()`, 2-tuple through 9-tuple instances, broken `(.=)` / `(.:)` operators, and inconsistent `lookupWithError` / `lookupMaybe` / `lookupMaybeError` / `fromOneField` helpers.
+- Removed out-of-scope and MessagePack-leftover modules: `Data.PackStream.Time`, `Data.PackStream.Timestamp`, `Data.PackStream.Generic`, `Data.PackStream.Assoc`, `Compat.Binary`, and `Compat.Prelude`.
+- Moved wire tags, encoder, and decoder internals to unexposed `other-modules` (`Data.PackStream.Internal.*`); the public module surface is now `Data.PackStream`, `Data.PackStream.Ps`, and `Data.PackStream.Error`.
+
+### Added
+
+- `Data.PackStream.Error` with structured `PackStreamError` constructors (`UnexpectedEOF`, `TrailingBytes`, `ReservedTag`, `InvalidUtf8`, `DepthLimitExceeded`, `LengthExceedsInput`, `TypeMismatch`, `IntOutOfRange`, `MissingKey`, `StructureTooLarge`, `StructureArityMismatch`, `SizeLimitExceeded`, `DecodeFailure`) and `renderPackStreamError :: PackStreamError -> Text`.
+- `DecodeLimits` (`dlMaxDepth`), `defaultDecodeLimits`, `unpackWith`, and `unpackWith'` for configurable container nesting depth limits.
+- `packBuilder` for direct `ByteString.Builder` composition and `packEither` / `packEither'` for pure 32-bit size validation prior to encoding.
+- Safe structure constructors `mkStructure`, `structure0` through `structure8`, and `structFromDict`.
+- Uniform `Either PackStreamError` decoding helpers: `psTypeName`, `typeMismatch`, `withNull`, `withBoolean`, `withInteger`, `withFloat`, `withBytes`, `withString`, `withList`, `withDictionary`, `withStructure`, `withTaggedStructure`, `lookupRequired`, `lookupOptional`, and `decodeField1`.
+
+### Changed
+
+- Replaced the `persist` serialization backend with a custom zero-dependency strict `ByteString` cursor decoder and direct `Data.ByteString.Builder` encoder, dropping `persist`, `int-cast`, `text-show`, `time`, and direct `hashable` dependencies (leaving only `base`, `bytestring`, `deepseq`, `text`, `unordered-containers`, and `vector`).
+- Encoded strict `Text` directly via `Data.Text.Foreign.lengthWord8` and `Data.Text.Encoding.encodeUtf8Builder` without intermediate `ByteString` allocations, and streamed `HashMap Text v`, `NonEmpty`, lazy `ByteString`, and lazy `Text` straight into `Builder` without intermediate container rebuilds.
+- Decoded `PsList` directly into a pre-sized mutable `Vector` in `ST` and `PsDictionary` via a strict fold directly into `Data.HashMap.Strict`, eliminating intermediate list allocations and lazy value thunks.
+- Detached decoded `PsBytes` payloads with `Data.ByteString.copy` so retaining a small byte array never pins a larger receive buffer in memory.
+- Compacted `pack` / `pack'` initial builder allocation to a 256-byte safe strategy.
+
+### Fixed
+
+- Validated `PsStructure` field counts against remaining input bytes before allocating in the decoder.
+- Prevented malformed dictionary keys from decoding arbitrary values before failing, rejecting reserved tags with `ReservedTag` and non-string keys with `TypeMismatch`.
+- Prevented silent `Int` truncation on 32-bit platforms when validating 32-bit PackStream lengths in both encoder and decoder.
+- Removed `-Wno-overlapping-patterns` and unused default language extensions from `package.yaml`.
+
 ## 0.1.2.0 - 2026-12-09
 
 ### Added

@@ -1,91 +1,162 @@
--- | PackStream serialization: encode and decode Haskell values to\/from
--- the Neo4j PackStream binary format.
-module Data.PackStream (
-  -- * Simple interface to pack and unpack PackStream binary
-  -- ** Lazy t'Data.ByteString.Lazy.ByteString'
-  pack, unpack,
-
-  -- ** Strict t'Data.ByteString.ByteString'
-  pack', unpack',
-
-  lookupWithError, fromOneField,
-
-  lookupMaybe, lookupMaybeError,
-
-  -- * Re-export modules
-  module Data.PackStream.Assoc,
-  module Data.PackStream.Get,
-  module Data.PackStream.Ps,
-  module Data.PackStream.Put,
-  module Data.PackStream.Result,
+-- |
+-- Module      : Data.PackStream
+-- Description : PackStream v1 binary serialization and deserialization
+-- Copyright   : (c) 2023-2026 philippedev101
+-- License     : Apache-2.0
+--
+-- Pure Haskell implementation of the PackStream v1 binary serialization format
+-- (<https://neo4j.com/docs/bolt/current/packstream/>), used as the wire format
+-- by Neo4j's Bolt protocol.
+--
+-- Use 'pack', 'pack'', 'packBuilder', 'packEither', and 'packEither'' to
+-- encode values, and 'unpack', 'unpack'', 'unpackWith', and 'unpackWith'' to
+-- decode them with bounded nesting depth and strict wire validation.
+module Data.PackStream
+  ( -- * Encoding
+    pack
+  , pack'
+  , packBuilder
+  , packEither
+  , packEither'
+    -- * Decoding
+  , DecodeLimits (..)
+  , defaultDecodeLimits
+  , unpack
+  , unpack'
+  , unpackWith
+  , unpackWith'
+    -- * Core AST and safe structure constructors
+  , Tag
+  , Ps
+      ( PsNull
+      , PsBoolean
+      , PsInteger
+      , PsFloat
+      , PsBytes
+      , PsString
+      , PsList
+      , PsDictionary
+      , PsStructure
+      )
+  , mkStructure
+  , structure0
+  , structure1
+  , structure2
+  , structure3
+  , structure4
+  , structure5
+  , structure6
+  , structure7
+  , structure8
+  , structFromDict
+    -- * Typeclass
+  , PackStream (..)
+    -- * Typed errors
+  , PackStreamError (..)
+  , renderPackStreamError
+    -- * Decoding helpers
+  , psTypeName
+  , typeMismatch
+  , withNull
+  , withBoolean
+  , withInteger
+  , withFloat
+  , withBytes
+  , withString
+  , withList
+  , withDictionary
+  , withStructure
+  , withTaggedStructure
+  , lookupRequired
+  , lookupOptional
+  , decodeField1
   ) where
 
-import           Compat.Binary           (get, runGet, runGet', runPutLazy, runPut')
-import qualified Data.ByteString         as S
-import qualified Data.ByteString.Lazy    as L
-import qualified Data.Text               as T
-
-import           Data.PackStream.Assoc
-import           Data.PackStream.Get
+import           Control.DeepSeq                  (NFData (..))
+import qualified Data.ByteString                  as BS
+import qualified Data.ByteString.Builder          as BSB
+import qualified Data.ByteString.Lazy             as BL
+import           Data.Kind                        (Type)
+import           Data.PackStream.Error
+import           Data.PackStream.Internal.Decode  (decodePsWithDepth)
+import           Data.PackStream.Internal.Encode  (toLazyBS)
 import           Data.PackStream.Ps
-import           Data.PackStream.Put
-import           Data.PackStream.Result
-import Data.Vector as V
-import Data.HashMap.Lazy as H
-
--- | Pack a Haskell value to PackStream binary.
-pack :: PackStream a => a -> L.ByteString
-pack = runPutLazy . toBinary
-
--- | Unpack PackStream binary to a Haskell value. If it fails, it returns 'Left' with an error message.
-unpack :: PackStream a => L.ByteString -> Either T.Text a
-unpack bs = do
-  obj <- runGet bs get
-  case fromPs obj of
-    Success a -> Right a
-    Error e   -> Left e
 
 
--- | Variant of 'pack' serializing to a strict t'Data.ByteString.ByteString'.
-pack' :: PackStream a => a -> S.ByteString
-pack' = runPut' . toBinary
+-- | Resource limits enforced while decoding PackStream v1 wire bytes.
+type DecodeLimits :: Type
+data DecodeLimits = DecodeLimits
+  { dlMaxDepth :: {-# UNPACK #-} !Int
+    -- ^ Maximum allowed nesting depth for containers ('PsList',
+    -- 'PsDictionary', and 'PsStructure'). Top-level scalar values have
+    -- depth 0. Negative values reject all inputs.
+  }
+  deriving stock (Eq, Show)
 
--- | Variant of 'unpack' deserializing from a strict t'Data.ByteString.ByteString'.
-unpack' :: PackStream a => S.ByteString -> Either T.Text a
-unpack' bs = do
-  obj <- runGet' bs get
-  case fromPs obj of
-    Success a -> Right a
-    Error e   -> Left e
+instance NFData DecodeLimits where
+  rnf (DecodeLimits _) = ()
 
--- | Look up a key in a dictionary, returning a custom error if absent.
-lookupWithError :: PackStream v => T.Text -> H.HashMap T.Text Ps -> T.Text -> Result v
-lookupWithError key map err =
-  case H.lookup key map of
-    Nothing -> Error err
-    Just val -> fromPs val
+-- | Default decoding limits ('dlMaxDepth' = @128@).
+defaultDecodeLimits :: DecodeLimits
+defaultDecodeLimits = DecodeLimits { dlMaxDepth = 128 }
 
--- | Decode a single-field structure vector, applying the constructor on success.
-fromOneField :: PackStream a => V.Vector Ps -> (a -> b) -> T.Text -> Result b
-fromOneField fields constructor error =
-  if V.length fields /= 1 then
-    Error error
-  else do
-    arg <- fromPs $ V.unsafeHead fields
-    Success $ constructor arg
+-- | Encode a 'PackStream' value directly to a t'Data.ByteString.Builder.Builder'
+-- without materialising an intermediate t'Data.ByteString.ByteString'.
+packBuilder :: PackStream a => a -> BSB.Builder
+packBuilder = toBuilder
+{-# INLINE packBuilder #-}
 
--- | Look up an optional key in a dictionary, returning 'Nothing' if absent.
-lookupMaybe :: PackStream v => T.Text -> HashMap T.Text Ps -> Result (Maybe v)
-lookupMaybe key map =
-  case H.lookup key map of
-    Nothing -> Success Nothing
-    Just val -> fmap Just $ fromPs val
+-- | Encode a 'PackStream' value into a lazy t'Data.ByteString.Lazy.ByteString'.
+--
+-- Throws 'SizeLimitExceeded' if any byte array, UTF-8 string, list, or
+-- dictionary exceeds PackStream v1's 32-bit length limit (@2^32 - 1@). Use
+-- 'packEither' when you want size errors returned as @Left@.
+pack :: PackStream a => a -> BL.ByteString
+pack = toLazyBS . packBuilder
+{-# INLINE pack #-}
 
--- | Look up a required key in a dictionary, returning 'Left' with an error if absent.
-lookupMaybeError :: PackStream v => T.Text -> HashMap T.Text Ps -> Either T.Text v
-lookupMaybeError key map =
-  case H.lookup key map of
-    Nothing -> Left $ "\"" <> key <> "\" could not be found"
-    Just val -> case fromPs val of
-      Error err -> Left err
-      Success v -> Right v
+-- | Encode a 'PackStream' value into a strict t'Data.ByteString.ByteString'.
+--
+-- Throws 'SizeLimitExceeded' if any component exceeds @2^32 - 1@. Use
+-- 'packEither'' when you want size errors returned as @Left@.
+pack' :: PackStream a => a -> BS.ByteString
+pack' = BL.toStrict . pack
+{-# INLINE pack' #-}
+
+-- | Validate all PackStream v1 32-bit length bounds and encode to a lazy
+-- t'Data.ByteString.Lazy.ByteString' without throwing pure exceptions.
+packEither :: PackStream a => a -> Either PackStreamError BL.ByteString
+packEither x =
+  let !ps = toPs x
+  in validatePsSizes ps *> Right (toLazyBS (putPs ps))
+
+-- | Validate all PackStream v1 32-bit length bounds and encode to a strict
+-- t'Data.ByteString.ByteString' without throwing pure exceptions.
+packEither' :: PackStream a => a -> Either PackStreamError BS.ByteString
+packEither' = fmap BL.toStrict . packEither
+
+-- | Decode a 'PackStream' value from a lazy t'Data.ByteString.Lazy.ByteString'
+-- using 'defaultDecodeLimits'. Rejects reserved tags, invalid UTF-8, excessive
+-- container nesting, truncated payloads, and trailing bytes.
+unpack :: PackStream a => BL.ByteString -> Either PackStreamError a
+unpack = unpackWith defaultDecodeLimits
+{-# INLINE unpack #-}
+
+-- | Decode a 'PackStream' value from a strict t'Data.ByteString.ByteString'
+-- using 'defaultDecodeLimits'. Rejects reserved tags, invalid UTF-8, excessive
+-- container nesting, truncated payloads, and trailing bytes.
+unpack' :: PackStream a => BS.ByteString -> Either PackStreamError a
+unpack' = unpackWith' defaultDecodeLimits
+{-# INLINE unpack' #-}
+
+-- | Decode a 'PackStream' value from a lazy t'Data.ByteString.Lazy.ByteString'
+-- with explicit t'DecodeLimits'.
+unpackWith :: PackStream a => DecodeLimits -> BL.ByteString -> Either PackStreamError a
+unpackWith limits = unpackWith' limits . BL.toStrict
+{-# INLINE unpackWith #-}
+
+-- | Decode a 'PackStream' value from a strict t'Data.ByteString.ByteString'
+-- with explicit t'DecodeLimits'.
+unpackWith' :: PackStream a => DecodeLimits -> BS.ByteString -> Either PackStreamError a
+unpackWith' limits bs = decodePsWithDepth (dlMaxDepth limits) bs >>= fromPs
+{-# INLINE unpackWith' #-}

@@ -1,214 +1,140 @@
-{-# LANGUAGE PatternSynonyms #-}
 module Main where
 
 import           Test.Sandwich
 
-import           Control.Exception                (ArithException(..), ErrorCall, evaluate, try)
-import           Control.Monad                    (forM_)
-import           Control.Monad.IO.Class           (liftIO)
-import           Data.Int                         (Int64)
-import           Data.Kind                        (Type)
-import           Data.Word                        (Word8)
-import qualified Data.ByteString                  as BS
-import qualified Data.HashMap.Lazy                as H
-import qualified Data.Text                        as T
-import qualified Data.Vector                      as V
-import           GHC.Generics                     (Generic)
-
-import           Compat.Prelude                   (rnf)
-import           Data.PackStream                  (pack, unpack, pack', unpack', PackStream(..))
-import           Data.PackStream.Generic          (GenericPackStream(..))
-import           Data.PackStream.Ps               (Ps(..))
-import qualified Data.PackStream.Result           as R
-import           Data.PackStream.Integer          (PSInteger, ToPSInteger(..), FromPSInteger(..), fromIntegerTry)
-import           Data.PackStream.Tags             (pattern TAG_STRING_8, pattern TAG_STRING_16, pattern TAG_STRING_32)
-import           Data.PackStream.Time             ()
-import qualified Data.Time.Calendar               as TimeCal
-import qualified Data.Time.Clock                  as TimeClock
-import qualified Data.Time.LocalTime              as TimeLT
-import           Test.QuickCheck                  (Arbitrary(..), Gen, oneof,
-                                                   quickCheckWithResult, stdArgs, maxSuccess,
-                                                   isSuccess, chooseInt)
-import qualified Test.QuickCheck                  as QC
+import           Control.DeepSeq          (rnf)
+import           Control.Exception        (ErrorCall, SomeException, displayException, evaluate, try)
+import           Control.Monad            (forM_)
+import           Control.Monad.IO.Class   (liftIO)
+import qualified Data.ByteString          as BS
+import qualified Data.ByteString.Builder  as BSB
+import qualified Data.ByteString.Lazy     as BL
+import qualified Data.HashMap.Strict      as HM
+import           Data.Int                 (Int16, Int32, Int64, Int8)
+import qualified Data.List.NonEmpty       as NE
+import           Data.PackStream
+import           Data.PackStream.Ps       (putPs)
+import qualified Data.Text                as T
+import qualified Data.Text.Encoding       as TE
+import qualified Data.Text.Lazy           as TL
+import qualified Data.Vector              as V
+import           Data.Word                (Word16, Word32, Word8)
+import           Foreign.Ptr              (plusPtr)
+import           GHC.Float                (castDoubleToWord64)
+import           Test.QuickCheck          (Arbitrary (..), Gen, chooseInt, isSuccess, maxSuccess,
+                                           oneof, quickCheckWithResult, sized, stdArgs)
+import qualified Test.QuickCheck          as QC
 
 
-type SampleSum :: Type
-data SampleSum = SumA | SumB Int64
-  deriving stock (Show, Eq, Generic)
+-- = QuickCheck generators and helpers
 
-instance PackStream SampleSum where
-  toPs = toPs . GenericPackStream
-  fromPs ps = (\(GenericPackStream x) -> x) <$> fromPs ps
-
-
--- = Helpers
-
--- | Like 'listOf' but keeps the size small to avoid deep nesting.
-listOfSmall :: Gen a -> Gen [a]
-listOfSmall g = do
-  n <- chooseInt (0, 3)
-  sequence (replicate n g)
-
--- | Generate a finite (non-NaN, non-Infinite) Double.
+-- | Generate a finite (non-NaN, non-Infinite) Double for Eq round-trip checks.
 arbitraryFiniteDouble :: Gen Double
 arbitraryFiniteDouble = do
   d <- arbitrary
   pure $ if isNaN d || isInfinite d then 0.0 else d
 
--- | Arbitrary Ps value (no PsStructure — tag namespace is application-defined).
-instance Arbitrary Ps where
-  arbitrary = oneof
-    [ pure PsNull
-    , PsBoolean <$> arbitrary
-    , PsInteger . toPSInteger <$> (arbitrary :: Gen Int64)
-    , PsFloat <$> arbitraryFiniteDouble
-    , PsString . T.pack <$> arbitrary
-    , PsBytes . BS.pack <$> arbitrary
-    , PsList . V.fromList <$> listOfSmall arbitrary
-    , PsDictionary . H.fromList <$> listOfSmall ((,) <$> (T.pack <$> arbitrary) <*> arbitrary)
-    ]
+-- | Depth-bounded Arbitrary Ps generator covering all 9 PackStream v1 types
+-- including valid 0..15 field structures.
+arbitraryPs :: Int -> Gen Ps
+arbitraryPs depth
+  | depth <= 0 = scalarGen
+  | otherwise =
+      oneof
+        [ scalarGen
+        , PsList . V.fromList <$> smallList (arbitraryPs (depth - 1))
+        , PsDictionary . HM.fromList <$> smallList ((,) <$> arbText <*> arbitraryPs (depth - 1))
+        , do
+            tag <- arbitrary
+            n <- chooseInt (0, 15)
+            fs <- V.replicateM n (arbitraryPs (depth - 1))
+            case mkStructure tag fs of
+              Right s  -> pure s
+              Left err -> error (displayException err)
+        ]
+  where
+    arbText :: Gen T.Text
+    arbText = T.pack <$> arbitrary
 
--- | Assert a QuickCheck result, failing the sandwich test on property failure.
+    smallList :: Gen a -> Gen [a]
+    smallList g = do
+      n <- chooseInt (0, 3)
+      sequence (replicate n g)
+
+    scalarGen :: Gen Ps
+    scalarGen = oneof
+      [ pure PsNull
+      , PsBoolean <$> arbitrary
+      , PsInteger <$> arbitrary
+      , PsFloat <$> arbitraryFiniteDouble
+      , PsString <$> arbText
+      , PsBytes . BS.pack <$> arbitrary
+      ]
+
+instance Arbitrary Ps where
+  arbitrary = sized $ \sz -> arbitraryPs (min 3 (sz `div` 10))
+
+-- | Assert a QuickCheck result in IO for sandwich 0.2 and 0.3 compatibility.
 assertQC :: QC.Result -> IO ()
 assertQC r
   | isSuccess r = pure ()
-  | otherwise   = expectationFailure $ "QuickCheck: " <> show r
+  | otherwise   = expectationFailure $ "QuickCheck failed: " <> show r
 
 
--- = Unit tests: PackStream round-trips
+-- = 1. Round-trip tests
 
 packstreamRoundTripTests :: TopSpec
 packstreamRoundTripTests = describe "PackStream round-trips" $ do
-  it "round-trips PsNull" $ do
+  it "round-trips PsNull and PsBoolean" $ do
     unpack (pack PsNull) `shouldBe` Right PsNull
-
-  it "round-trips PsBoolean True" $ do
     unpack (pack (PsBoolean True)) `shouldBe` Right (PsBoolean True)
-
-  it "round-trips PsBoolean False" $ do
     unpack (pack (PsBoolean False)) `shouldBe` Right (PsBoolean False)
 
-  it "round-trips PsInteger small" $ do
-    unpack (pack (PsInteger 42)) `shouldBe` Right (PsInteger 42)
+  it "round-trips PsInteger across all ranges" $ do
+    let vals = [minBound, -2147483649, -2147483648, -32769, -32768, -129, -128, -17, -16, -1, 0, 42, 127, 128, 1000, 32767, 32768, 100000, 2147483647, 2147483648, maxBound] :: [Int64]
+    forM_ vals $ \n ->
+      unpack (pack (PsInteger n)) `shouldBe` Right (PsInteger n)
 
-  it "round-trips PsInteger negative" $ do
-    unpack (pack (PsInteger (-100))) `shouldBe` Right (PsInteger (-100))
-
-  it "round-trips PsInteger zero" $ do
-    unpack (pack (PsInteger 0)) `shouldBe` Right (PsInteger 0)
-
-  it "round-trips PsFloat" $ do
+  it "round-trips PsFloat, PsString, and PsBytes" $ do
     unpack (pack (PsFloat 3.14)) `shouldBe` Right (PsFloat 3.14)
-
-  it "round-trips PsString" $ do
-    unpack (pack (PsString "hello world")) `shouldBe` Right (PsString "hello world")
-
-  it "round-trips PsString empty" $ do
     unpack (pack (PsString "")) `shouldBe` Right (PsString "")
-
-  it "round-trips PsString unicode" $ do
+    unpack (pack (PsString "hello world")) `shouldBe` Right (PsString "hello world")
     unpack (pack (PsString "\x1F600 emoji")) `shouldBe` Right (PsString "\x1F600 emoji")
+    unpack (pack (PsBytes BS.empty)) `shouldBe` Right (PsBytes BS.empty)
+    unpack (pack (PsBytes "\x00\x01\x02\xFF")) `shouldBe` Right (PsBytes "\x00\x01\x02\xFF")
 
-  it "round-trips PsList empty" $ do
+  it "round-trips PsList, PsDictionary, and nested combinations" $ do
     unpack (pack (PsList V.empty)) `shouldBe` Right (PsList V.empty)
+    let lst = PsList $ V.fromList [PsInteger 1, PsString "two", PsBoolean True]
+    unpack (pack lst) `shouldBe` Right lst
 
-  it "round-trips PsList with values" $ do
-    let v = PsList $ V.fromList [PsInteger 1, PsString "two", PsBoolean True]
-    unpack (pack v) `shouldBe` Right v
+    unpack (pack (PsDictionary HM.empty)) `shouldBe` Right (PsDictionary HM.empty)
+    let dict = PsDictionary $ HM.fromList [("key", PsString "value"), ("num", PsInteger 42)]
+    unpack (pack dict) `shouldBe` Right dict
 
-  it "round-trips PsDictionary empty" $ do
-    unpack (pack (PsDictionary H.empty)) `shouldBe` Right (PsDictionary H.empty)
-
-  it "round-trips PsDictionary with entries" $ do
-    let d = PsDictionary $ H.fromList [("key", PsString "value"), ("num", PsInteger 42)]
-    unpack (pack d) `shouldBe` Right d
-
-  it "round-trips nested structures" $ do
     let nested = PsList $ V.fromList
-          [ PsDictionary $ H.fromList [("a", PsInteger 1)]
+          [ PsDictionary $ HM.fromList [("a", PsInteger 1)]
           , PsList $ V.fromList [PsNull, PsBoolean False]
+          , structure2 0x4E (PsInteger 7) (PsString "Person")
           ]
     unpack (pack nested) `shouldBe` Right nested
 
-  -- Integer range boundary tests
-  it "round-trips PsInteger tiny positive (127)" $ do
-    unpack (pack (PsInteger 127)) `shouldBe` Right (PsInteger 127)
-
-  it "round-trips PsInteger tiny negative (-16)" $ do
-    unpack (pack (PsInteger (-16))) `shouldBe` Right (PsInteger (-16))
-
-  it "round-trips PsInteger INT_8 range (128)" $ do
-    unpack (pack (PsInteger 128)) `shouldBe` Right (PsInteger 128)
-
-  it "round-trips PsInteger INT_8 range (-128)" $ do
-    unpack (pack (PsInteger (-128))) `shouldBe` Right (PsInteger (-128))
-
-  it "round-trips PsInteger INT_16 range (1000)" $ do
-    unpack (pack (PsInteger 1000)) `shouldBe` Right (PsInteger 1000)
-
-  it "round-trips PsInteger INT_32 range (100000)" $ do
-    unpack (pack (PsInteger 100000)) `shouldBe` Right (PsInteger 100000)
-
-  it "round-trips PsInteger INT_64 range (maxBound)" $ do
-    let big = PsInteger 9223372036854775807
-    unpack (pack big) `shouldBe` Right big
-
-  it "round-trips PsInteger INT_64 range (minBound)" $ do
-    let small = PsInteger (-9223372036854775808)
-    unpack (pack small) `shouldBe` Right small
-
-  -- Bytes tests
-  it "round-trips PsBytes empty" $ do
-    unpack (pack (PsBytes "")) `shouldBe` Right (PsBytes "")
-
-  it "round-trips PsBytes with data" $ do
-    let bs = PsBytes "\x00\x01\x02\xFF"
-    unpack (pack bs) `shouldBe` Right bs
-
-  -- Structure tests
-  it "round-trips PsStructure empty fields" $ do
-    let s = PsStructure 0x01 V.empty
-    unpack (pack s) `shouldBe` Right s
-
-  it "round-trips PsStructure with one field" $ do
-    let s = PsStructure 0x01 $ V.singleton $ PsDictionary $ H.fromList
-              [("user_agent", PsString "bolty/2.0"), ("scheme", PsString "none")]
-    unpack (pack s) `shouldBe` Right s
-
-  it "round-trips PsStructure with multiple fields" $ do
-    let s = PsStructure 0x4E $ V.fromList
-              [ PsInteger 1
-              , PsList (V.fromList [PsString "Person"])
-              , PsDictionary (H.fromList [("name", PsString "Alice")])
-              , PsString "4:abc:1"
-              ]
-    unpack (pack s) `shouldBe` Right s
-
-  -- Larger collection tests
-  it "round-trips PsList with 16 elements (LIST_8)" $ do
-    let v = PsList $ V.fromList [PsInteger (fromIntegral i) | i <- [0..15 :: Int]]
-    unpack (pack v) `shouldBe` Right v
-
-  it "round-trips Text via PackStream class" $ do
-    let txt = "hello" :: T.Text
-    unpack (pack txt) `shouldBe` Right (PsString txt)
-
-  it "round-trips Bool via PackStream class" $ do
-    unpack (pack True) `shouldBe` Right (PsBoolean True)
+  it "round-trips all static structure constructors (structure0..structure8, structFromDict)" $ do
+    let s0 = structure0 0x01
+        s1 = structure1 0x02 (PsInteger 1)
+        s2 = structure2 0x03 (PsInteger 1) (PsInteger 2)
+        s3 = structure3 0x04 (PsInteger 1) (PsInteger 2) (PsInteger 3)
+        s4 = structure4 0x05 (PsInteger 1) (PsInteger 2) (PsInteger 3) (PsInteger 4)
+        s5 = structure5 0x06 (PsInteger 1) (PsInteger 2) (PsInteger 3) (PsInteger 4) (PsInteger 5)
+        s6 = structure6 0x07 (PsInteger 1) (PsInteger 2) (PsInteger 3) (PsInteger 4) (PsInteger 5) (PsInteger 6)
+        s7 = structure7 0x08 (PsInteger 1) (PsInteger 2) (PsInteger 3) (PsInteger 4) (PsInteger 5) (PsInteger 6) (PsInteger 7)
+        s8 = structure8 0x09 (PsInteger 1) (PsInteger 2) (PsInteger 3) (PsInteger 4) (PsInteger 5) (PsInteger 6) (PsInteger 7) (PsInteger 8)
+        sd = structFromDict 0x01 (HM.fromList [("user_agent", PsString "bolty/0.5"), ("scheme", PsString "none")])
+    forM_ [s0, s1, s2, s3, s4, s5, s6, s7, s8, sd] $ \s ->
+      unpack' (pack' s) `shouldBe` Right s
 
 
--- = QuickCheck property tests
-
-quickcheckTests :: TopSpec
-quickcheckTests = describe "QuickCheck: pack/unpack round-trip" $ do
-
-  it "Ps round-trips through pack/unpack (1000 cases)" $ do
-    r <- liftIO $ quickCheckWithResult stdArgs { maxSuccess = 1000 } $ \(ps :: Ps) ->
-      unpack (pack ps) == Right ps
-    liftIO $ assertQC r
-
-
--- = Wire-byte tests against PackStream v1 specification
+-- = 2. Wire-byte specification tests (PackStream v1)
 
 wireByteTests :: TopSpec
 wireByteTests = describe "PackStream v1 wire-byte specification" $ do
@@ -218,73 +144,79 @@ wireByteTests = describe "PackStream v1 wire-byte specification" $ do
       pack' PsNull `shouldBe` BS.pack [0xC0]
       unpack' (BS.pack [0xC0]) `shouldBe` Right PsNull
 
-    it "PsBoolean False encodes to 0xC2" $ do
+    it "PsBoolean False encodes to 0xC2 and True to 0xC3" $ do
       pack' (PsBoolean False) `shouldBe` BS.pack [0xC2]
       unpack' (BS.pack [0xC2]) `shouldBe` Right (PsBoolean False)
-
-    it "PsBoolean True encodes to 0xC3" $ do
       pack' (PsBoolean True) `shouldBe` BS.pack [0xC3]
       unpack' (BS.pack [0xC3]) `shouldBe` Right (PsBoolean True)
 
-  describe "Integers (all 5 width tiers + boundaries)" $ do
+  describe "Integers (all 5 width tiers + boundaries + non-canonical decode)" $ do
     it "TINY_INT: -16, -1, 0, 42, 127" $ do
       pack' (PsInteger (-16)) `shouldBe` BS.pack [0xF0]
-      pack' (PsInteger (-1))  `shouldBe` BS.pack [0xFF]
-      pack' (PsInteger 0)     `shouldBe` BS.pack [0x00]
-      pack' (PsInteger 42)    `shouldBe` BS.pack [0x2A]
-      pack' (PsInteger 127)   `shouldBe` BS.pack [0x7F]
+      pack' (PsInteger (-1)) `shouldBe` BS.pack [0xFF]
+      pack' (PsInteger 0) `shouldBe` BS.pack [0x00]
+      pack' (PsInteger 42) `shouldBe` BS.pack [0x2A]
+      pack' (PsInteger 127) `shouldBe` BS.pack [0x7F]
       unpack' (BS.pack [0xF0]) `shouldBe` Right (PsInteger (-16))
       unpack' (BS.pack [0xFF]) `shouldBe` Right (PsInteger (-1))
       unpack' (BS.pack [0x00]) `shouldBe` Right (PsInteger 0)
       unpack' (BS.pack [0x7F]) `shouldBe` Right (PsInteger 127)
 
     it "INT_8 (0xC8): -128 and -17" $ do
-      pack' (PsInteger (-17))  `shouldBe` BS.pack [0xC8, 0xEF]
+      pack' (PsInteger (-17)) `shouldBe` BS.pack [0xC8, 0xEF]
       pack' (PsInteger (-128)) `shouldBe` BS.pack [0xC8, 0x80]
       unpack' (BS.pack [0xC8, 0xEF]) `shouldBe` Right (PsInteger (-17))
       unpack' (BS.pack [0xC8, 0x80]) `shouldBe` Right (PsInteger (-128))
 
     it "INT_16 (0xC9): -32768, -129, 128, 32767" $ do
-      pack' (PsInteger (-129))   `shouldBe` BS.pack [0xC9, 0xFF, 0x7F]
+      pack' (PsInteger (-129)) `shouldBe` BS.pack [0xC9, 0xFF, 0x7F]
       pack' (PsInteger (-32768)) `shouldBe` BS.pack [0xC9, 0x80, 0x00]
-      pack' (PsInteger 128)      `shouldBe` BS.pack [0xC9, 0x00, 0x80]
-      pack' (PsInteger 32767)    `shouldBe` BS.pack [0xC9, 0x7F, 0xFF]
+      pack' (PsInteger 128) `shouldBe` BS.pack [0xC9, 0x00, 0x80]
+      pack' (PsInteger 32767) `shouldBe` BS.pack [0xC9, 0x7F, 0xFF]
       unpack' (BS.pack [0xC9, 0x00, 0x80]) `shouldBe` Right (PsInteger 128)
       unpack' (BS.pack [0xC9, 0x80, 0x00]) `shouldBe` Right (PsInteger (-32768))
 
     it "INT_32 (0xCA): -2147483648, -32769, 32768, 2147483647" $ do
-      pack' (PsInteger (-32769))      `shouldBe` BS.pack [0xCA, 0xFF, 0xFF, 0x7F, 0xFF]
+      pack' (PsInteger (-32769)) `shouldBe` BS.pack [0xCA, 0xFF, 0xFF, 0x7F, 0xFF]
       pack' (PsInteger (-2147483648)) `shouldBe` BS.pack [0xCA, 0x80, 0x00, 0x00, 0x00]
-      pack' (PsInteger 32768)         `shouldBe` BS.pack [0xCA, 0x00, 0x00, 0x80, 0x00]
-      pack' (PsInteger 2147483647)    `shouldBe` BS.pack [0xCA, 0x7F, 0xFF, 0xFF, 0xFF]
+      pack' (PsInteger 32768) `shouldBe` BS.pack [0xCA, 0x00, 0x00, 0x80, 0x00]
+      pack' (PsInteger 2147483647) `shouldBe` BS.pack [0xCA, 0x7F, 0xFF, 0xFF, 0xFF]
       unpack' (BS.pack [0xCA, 0x7F, 0xFF, 0xFF, 0xFF]) `shouldBe` Right (PsInteger 2147483647)
       unpack' (BS.pack [0xCA, 0x80, 0x00, 0x00, 0x00]) `shouldBe` Right (PsInteger (-2147483648))
 
     it "INT_64 (0xCB): minBound, -2147483649, 2147483648, maxBound" $ do
       pack' (PsInteger (-2147483649)) `shouldBe` BS.pack [0xCB, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF]
-      pack' (PsInteger 2147483648)    `shouldBe` BS.pack [0xCB, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00]
-      pack' (PsInteger minBound)      `shouldBe` BS.pack [0xCB, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-      pack' (PsInteger maxBound)      `shouldBe` BS.pack [0xCB, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
+      pack' (PsInteger 2147483648) `shouldBe` BS.pack [0xCB, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00]
+      pack' (PsInteger minBound) `shouldBe` BS.pack [0xCB, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
+      pack' (PsInteger maxBound) `shouldBe` BS.pack [0xCB, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
       unpack' (BS.pack [0xCB, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]) `shouldBe` Right (PsInteger minBound)
       unpack' (BS.pack [0xCB, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]) `shouldBe` Right (PsInteger maxBound)
 
+    it "accepts non-canonical wider integer encodings on decode" $ do
+      unpack' (BS.pack [0xC8, 0x05]) `shouldBe` Right (PsInteger 5)
+      unpack' (BS.pack [0xC9, 0x00, 0x05]) `shouldBe` Right (PsInteger 5)
+      unpack' (BS.pack [0xCA, 0x00, 0x00, 0x00, 0x05]) `shouldBe` Right (PsInteger 5)
+      unpack' (BS.pack [0xCB, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05]) `shouldBe` Right (PsInteger 5)
+
   describe "Floats (0xC1 IEEE 754 big-endian)" $ do
-    it "encodes 0.0, 1.5, -1.0 with exact IEEE 754 bytes" $ do
-      pack' (PsFloat 0.0)   `shouldBe` BS.pack [0xC1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
-      pack' (PsFloat 1.5)   `shouldBe` BS.pack [0xC1, 0x3F, 0xF8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
+    it "encodes 0.0, -0.0, 1.5, -1.0 with exact IEEE 754 bytes" $ do
+      pack' (PsFloat 0.0) `shouldBe` BS.pack [0xC1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
+      pack' (PsFloat (-0.0)) `shouldBe` BS.pack [0xC1, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
+      pack' (PsFloat 1.5) `shouldBe` BS.pack [0xC1, 0x3F, 0xF8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
       pack' (PsFloat (-1.0)) `shouldBe` BS.pack [0xC1, 0xBF, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
       unpack' (BS.pack [0xC1, 0x3F, 0xF8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]) `shouldBe` Right (PsFloat 1.5)
+      case unpack' (pack' (PsFloat (-0.0))) of
+        Right (PsFloat d) -> castDoubleToWord64 d `shouldBe` 0x8000000000000000
+        other             -> expectationFailure $ "Expected -0.0, got: " <> show other
 
-    it "round-trips +Infinity and -Infinity" $ do
-      unpack' (pack' (PsFloat (1 / 0)))      `shouldBe` Right (PsFloat (1 / 0))
-      unpack' (pack' (PsFloat ((-1) / 0)))   `shouldBe` Right (PsFloat ((-1) / 0))
+    it "round-trips +Infinity, -Infinity, and NaN" $ do
+      unpack' (pack' (PsFloat (1 / 0))) `shouldBe` Right (PsFloat (1 / 0))
+      unpack' (pack' (PsFloat ((-1) / 0))) `shouldBe` Right (PsFloat ((-1) / 0))
+      case unpack' (pack' (PsFloat (0 / 0))) of
+        Right (PsFloat d) -> isNaN d `shouldBe` True
+        other             -> expectationFailure $ "Expected NaN, got: " <> show other
 
-  describe "Strings (TINY_STRING, STRING_8, STRING_16, STRING_32 = 0xD2)" $ do
-    it "tag constants match PackStream v1 spec (0xD0, 0xD1, 0xD2)" $ do
-      (TAG_STRING_8 :: Word8)  `shouldBe` 0xD0
-      (TAG_STRING_16 :: Word8) `shouldBe` 0xD1
-      (TAG_STRING_32 :: Word8) `shouldBe` 0xD2
-
+  describe "Strings (TINY_STRING, STRING_8 = 0xD0, STRING_16 = 0xD1, STRING_32 = 0xD2)" $ do
     it "TINY_STRING (0x80..0x8F) for 0 and 15 bytes" $ do
       pack' (PsString "") `shouldBe` BS.pack [0x80]
       let s15 = T.replicate 15 "a"
@@ -336,22 +268,17 @@ wireByteTests = describe "PackStream v1 wire-byte specification" $ do
       let handCrafted = BS.pack [0xD2, 0x00, 0x00, 0x00, 0x05] <> "hello"
       unpack' handCrafted `shouldBe` Right (PsString "hello")
       let bad0xD3 = BS.pack [0xD3, 0x00, 0x00, 0x00, 0x05] <> "hello"
-      case (unpack' bad0xD3 :: Either T.Text Ps) of
-        Left _  -> pure ()
-        Right v -> expectationFailure $ "0xD3 is reserved and must fail, got: " <> show v
+      (unpack' bad0xD3 :: Either PackStreamError Ps) `shouldBe` Left (ReservedTag 0xD3)
 
     it "uses UTF-8 byte length (not character count) for multi-byte strings" $ do
-      -- 5 emoji characters = 20 UTF-8 bytes -> STRING_8 (0xD0 0x14), not TINY_STRING
       let emojis = T.replicate 5 "\x1F600"
           encoded = pack' (PsString emojis)
       BS.take 2 encoded `shouldBe` BS.pack [0xD0, 20]
       unpack' encoded `shouldBe` Right (PsString emojis)
 
-    it "rejects invalid UTF-8 bytes in string" $ do
+    it "rejects invalid UTF-8 bytes with InvalidUtf8" $ do
       let invalidUtf8 = BS.pack [0x82, 0xFF, 0xFE]
-      case (unpack' invalidUtf8 :: Either T.Text Ps) of
-        Left _  -> pure ()
-        Right v -> expectationFailure $ "Expected UTF-8 error, got: " <> show v
+      (unpack' invalidUtf8 :: Either PackStreamError Ps) `shouldBe` Left InvalidUtf8
 
   describe "Bytes (BYTES_8 = 0xCC, BYTES_16 = 0xCD, BYTES_32 = 0xCE)" $ do
     it "BYTES_8 (0xCC) for 0 and 255 bytes" $ do
@@ -416,10 +343,10 @@ wireByteTests = describe "PackStream v1 wire-byte specification" $ do
       unpack' enc65536 `shouldBe` Right l65536
 
   describe "Dictionaries (TINY_DICT, DICT_8 = 0xD8, DICT_16 = 0xD9, DICT_32 = 0xDA)" $ do
-    let mkDict n = PsDictionary $ H.fromList [(T.pack ("k" <> show i), PsInteger (toPSInteger i)) | i <- [0 .. n - 1 :: Int]]
+    let mkDict n = PsDictionary $ HM.fromList [(T.pack ("k" <> show i), PsInteger (fromIntegral i)) | i <- [0 .. n - 1 :: Int]]
 
     it "TINY_DICT (0xA0..0xAF) for 0 and 15 entries" $ do
-      pack' (PsDictionary H.empty) `shouldBe` BS.pack [0xA0]
+      pack' (PsDictionary HM.empty) `shouldBe` BS.pack [0xA0]
       let d15 = mkDict 15
           enc15 = pack' d15
       BS.head enc15 `shouldBe` 0xAF
@@ -443,9 +370,8 @@ wireByteTests = describe "PackStream v1 wire-byte specification" $ do
       unpack' enc256 `shouldBe` Right d256
 
     it "DICTIONARY_32 (0xDA) wire decode and 65,536-entry encode" $ do
-      -- Hand-crafted DICT_32 with 1 entry {"a": 1}
       let handCrafted = BS.pack [0xDA, 0x00, 0x00, 0x00, 0x01, 0x81, 0x61, 0x01]
-      unpack' handCrafted `shouldBe` Right (PsDictionary (H.singleton "a" (PsInteger 1)))
+      unpack' handCrafted `shouldBe` Right (PsDictionary (HM.singleton "a" (PsInteger 1)))
 
       let d65536 = mkDict 65536
           enc65536 = pack' d65536
@@ -453,329 +379,285 @@ wireByteTests = describe "PackStream v1 wire-byte specification" $ do
       unpack' enc65536 `shouldBe` Right d65536
 
   describe "Structures (0xB0..0xBF)" $ do
-    it "TINY_STRUCT for 0, 1, and 15 fields" $ do
-      pack' (PsStructure 0x02 V.empty) `shouldBe` BS.pack [0xB0, 0x02]
-      pack' (PsStructure 0x44 (V.singleton (PsInteger 1))) `shouldBe` BS.pack [0xB1, 0x44, 0x01]
-      let s15 = PsStructure 0x4E (V.replicate 15 PsNull)
-          enc15 = pack' s15
-      BS.take 2 enc15 `shouldBe` BS.pack [0xBF, 0x4E]
-      unpack' enc15 `shouldBe` Right s15
+    it "TINY_STRUCT encodes 0, 1, and 15 fields accurately" $ do
+      pack' (structure0 0x02) `shouldBe` BS.pack [0xB0, 0x02]
+      pack' (structure1 0x44 (PsInteger 1)) `shouldBe` BS.pack [0xB1, 0x44, 0x01]
+      case mkStructure 0x4E (V.replicate 15 PsNull) of
+        Left err -> expectationFailure $ "Expected 15-field structure to succeed, got: " <> displayException err
+        Right s15 -> do
+          let enc15 = pack' s15
+          BS.take 2 enc15 `shouldBe` BS.pack [0xBF, 0x4E]
+          unpack' enc15 `shouldBe` Right s15
 
-    it "rejects structures with > 15 fields instead of corrupting marker byte" $ do
-      let s16 = PsStructure 0x4E (V.replicate 16 PsNull)
-      res <- liftIO $ try @ErrorCall $ evaluate (BS.length (pack' s16))
-      case res of
-        Left _  -> pure ()
-        Right n -> expectationFailure $ "Expected error for 16-field structure, got " <> show n <> " bytes"
+    it "mkStructure rejects > 15 fields with StructureTooLarge (no runtime error)" $ do
+      mkStructure 0x4E (V.replicate 16 PsNull) `shouldBe` Left (StructureTooLarge 16)
+      mkStructure 0x4E (V.replicate 100 PsNull) `shouldBe` Left (StructureTooLarge 100)
 
-  describe "Reserved tags and malformed inputs" $ do
-    it "rejects every reserved PackStream v1 marker byte" $ do
-      let reserved = [0xC4..0xC7] <> [0xCF, 0xD3, 0xD7] <> [0xDB..0xEF] :: [Word8]
-      forM_ reserved $ \tag -> do
-        case (unpack' (BS.pack [tag, 0, 0, 0, 0, 0, 0, 0, 0]) :: Either T.Text Ps) of
-          Left _  -> pure ()
-          Right v -> expectationFailure $ "Reserved tag " <> show tag <> " should fail, got: " <> show v
 
-    it "rejects truncated/oversized length headers without OOM" $ do
-      let cases =
-            [ BS.pack [0xD2, 0x7F, 0xFF, 0xFF, 0xFF]  -- STRING_32 huge
-            , BS.pack [0xCE, 0x7F, 0xFF, 0xFF, 0xFF]  -- BYTES_32 huge
-            , BS.pack [0xD6, 0x7F, 0xFF, 0xFF, 0xFF]  -- LIST_32 huge
-            , BS.pack [0xDA, 0x7F, 0xFF, 0xFF, 0xFF]  -- DICT_32 huge
+-- = 3. Safety, malformed input, trailing bytes, and depth limits
+
+safetyAndErrorTests :: TopSpec
+safetyAndErrorTests = describe "Safety, bounds, and malformed wire inputs" $ do
+  it "rejects empty input with UnexpectedEOF" $ do
+    (unpack' BS.empty :: Either PackStreamError Ps) `shouldBe` Left UnexpectedEOF
+
+  it "rejects every reserved PackStream v1 marker byte with ReservedTag" $ do
+    let reserved = [0xC4 .. 0xC7] <> [0xCF, 0xD3, 0xD7] <> [0xDB .. 0xEF] :: [Word8]
+    forM_ reserved $ \tag ->
+      (unpack' (BS.pack [tag, 0, 0, 0, 0, 0, 0, 0, 0]) :: Either PackStreamError Ps)
+        `shouldBe` Left (ReservedTag tag)
+
+  it "rejects trailing bytes with exact TrailingBytes count" $ do
+    (unpack' (BS.pack [0xC0, 0xC0]) :: Either PackStreamError Ps) `shouldBe` Left (TrailingBytes 1)
+    (unpack' (pack' (PsInteger 42) <> BS.pack [1, 2, 3]) :: Either PackStreamError Ps) `shouldBe` Left (TrailingBytes 3)
+    (unpack (pack (PsString "ok") <> BL.pack [0x00]) :: Either PackStreamError Ps) `shouldBe` Left (TrailingBytes 1)
+
+  it "rejects truncated scalar and container headers with UnexpectedEOF" $ do
+    let truncated =
+          [ BS.pack [0xC8]                   -- INT_8 missing payload
+          , BS.pack [0xC9, 0x01]             -- INT_16 missing 1 byte
+          , BS.pack [0xCA, 0x01, 0x02, 0x03] -- INT_32 missing 1 byte
+          , BS.pack [0xCB, 0x01, 0x02]       -- INT_64 truncated
+          , BS.pack [0xC1, 0x3F, 0xF8]       -- FLOAT_64 truncated
+          , BS.pack [0xD0]                   -- STRING_8 missing length
+          , BS.pack [0xD1, 0x00]             -- STRING_16 truncated length
+          , BS.pack [0xD2, 0x00, 0x00]       -- STRING_32 truncated length
+          , BS.pack [0xCC]                   -- BYTES_8 missing length
+          , BS.pack [0xB1]                   -- TINY_STRUCT missing tag byte
+          ]
+    forM_ truncated $ \bs ->
+      (unpack' bs :: Either PackStreamError Ps) `shouldBe` Left UnexpectedEOF
+
+  it "rejects oversized declared lengths (including 0xFFFFFFFF) without OOM" $ do
+    let cases =
+          [ (BS.pack [0xD2, 0x7F, 0xFF, 0xFF, 0xFF], LengthExceedsInput 0x7FFFFFFF 0)
+          , (BS.pack [0xD2, 0xFF, 0xFF, 0xFF, 0xFF], LengthExceedsInput 0xFFFFFFFF 0)
+          , (BS.pack [0xCE, 0x7F, 0xFF, 0xFF, 0xFF], LengthExceedsInput 0x7FFFFFFF 0)
+          , (BS.pack [0xD6, 0x7F, 0xFF, 0xFF, 0xFF], LengthExceedsInput 0x7FFFFFFF 0)
+          , (BS.pack [0xDA, 0x7F, 0xFF, 0xFF, 0xFF], LengthExceedsInput 0x7FFFFFFF 0)
+          , (BS.pack [0xA1, 0x80],                   LengthExceedsInput 1 1)
+          , (BS.pack [0xB5, 0x4E, 0x01],             LengthExceedsInput 5 1)
+          ]
+    forM_ cases $ \(bs, expectedErr) ->
+      (unpack' bs :: Either PackStreamError Ps) `shouldBe` Left expectedErr
+
+  it "rejects non-string and reserved dictionary keys cleanly" $ do
+    let nonStringKey = BS.pack [0xA1, 0x01, 0x02]
+        reservedKey  = BS.pack [0xA1, 0xC4, 0x02]
+    (unpack' nonStringKey :: Either PackStreamError Ps)
+      `shouldBe` Left (TypeMismatch "PsString (dictionary key)" "PsInteger")
+    (unpack' reservedKey :: Either PackStreamError Ps)
+      `shouldBe` Left (ReservedTag 0xC4)
+
+  it "enforces default 128 depth limit on nested lists, dictionaries, and structures" $ do
+    let deepList   = BS.replicate 200 0x91 <> BS.singleton 0xC0
+        deepDict   = BS.concat (replicate 200 (BS.pack [0xA1, 0x81, 0x61])) <> BS.singleton 0xC0
+        deepStruct = BS.concat (replicate 200 (BS.pack [0xB1, 0x4E])) <> BS.singleton 0xC0
+    (unpack' deepList :: Either PackStreamError Ps) `shouldBe` Left (DepthLimitExceeded 128)
+    (unpack' deepDict :: Either PackStreamError Ps) `shouldBe` Left (DepthLimitExceeded 128)
+    (unpack' deepStruct :: Either PackStreamError Ps) `shouldBe` Left (DepthLimitExceeded 128)
+
+  it "respects custom DecodeLimits (0, 1, 250, negative)" $ do
+    let lim0   = DecodeLimits { dlMaxDepth = 0 }
+        lim1   = DecodeLimits { dlMaxDepth = 1 }
+        lim250 = DecodeLimits { dlMaxDepth = 250 }
+        limNeg = DecodeLimits { dlMaxDepth = -1 }
+    unpackWith' lim0 (pack' PsNull) `shouldBe` Right PsNull
+    (unpackWith' lim0 (pack' (PsList V.empty)) :: Either PackStreamError Ps)
+      `shouldBe` Left (DepthLimitExceeded 0)
+    unpackWith' lim1 (pack' (PsList (V.singleton (PsInteger 1))))
+      `shouldBe` Right (PsList (V.singleton (PsInteger 1)))
+    (unpackWith' lim1 (pack' (PsList (V.singleton (PsList V.empty)))) :: Either PackStreamError Ps)
+      `shouldBe` Left (DepthLimitExceeded 1)
+    let deep200 = BS.replicate 200 0x91 <> BS.singleton 0xC0
+    case unpackWith' lim250 deep200 :: Either PackStreamError Ps of
+      Right _  -> pure ()
+      Left err -> expectationFailure $ "Expected depth 250 to decode 200-nested list, got: " <> displayException err
+    (unpackWith' limNeg (pack' PsNull) :: Either PackStreamError Ps)
+      `shouldBe` Left (DepthLimitExceeded (-1))
+
+  it "Show Ps prints PsStructure cleanly and NFData forces nested structures" $ do
+    show (structure1 0x4E (PsInteger 1)) `shouldBe` "PsStructure 78 [PsInteger 1]"
+    let s = structure1 0x4E (error "boom")
+    res <- liftIO $ try @ErrorCall $ evaluate (rnf s)
+    case res of
+      Left _   -> pure ()
+      Right () -> expectationFailure "rnf should have forced PsStructure fields"
+
+  it "decoded PsBytes is copied and detached from the source input buffer" $ do
+    let payload = "small-bytes"
+        wire = pack' (PsList (V.fromList [PsBytes payload, PsBytes (BS.replicate 4096 0xAA)]))
+    case unpack' wire of
+      Right (PsList xs) ->
+        case xs V.! 0 of
+          PsBytes decoded -> do
+            decoded `shouldBe` payload
+            insideSource <- liftIO $ BS.useAsCString wire $ \pWire ->
+              BS.useAsCString decoded $ \pDec ->
+                pure (pDec >= pWire && pDec < plusPtr pWire (BS.length wire))
+            insideSource `shouldBe` False
+          other -> expectationFailure $ "Expected PsBytes, got: " <> show other
+      other -> expectationFailure $ "Expected PsList, got: " <> show other
+
+
+-- = 4. Typeclass instances, helpers, packBuilder, packEither, and errors
+
+typeclassAndHelperTests :: TopSpec
+typeclassAndHelperTests = describe "PackStream instances, builders, and helpers" $ do
+
+  describe "Bounded integer instances" $ do
+    it "round-trips Int8, Int16, Int32, Int64, Int, Word8, Word16, Word32 at bounds" $ do
+      unpack' (pack' (minBound :: Int8)) `shouldBe` Right (minBound :: Int8)
+      unpack' (pack' (maxBound :: Int8)) `shouldBe` Right (maxBound :: Int8)
+      unpack' (pack' (minBound :: Int16)) `shouldBe` Right (minBound :: Int16)
+      unpack' (pack' (maxBound :: Int16)) `shouldBe` Right (maxBound :: Int16)
+      unpack' (pack' (minBound :: Int32)) `shouldBe` Right (minBound :: Int32)
+      unpack' (pack' (maxBound :: Int32)) `shouldBe` Right (maxBound :: Int32)
+      unpack' (pack' (minBound :: Int64)) `shouldBe` Right (minBound :: Int64)
+      unpack' (pack' (maxBound :: Int64)) `shouldBe` Right (maxBound :: Int64)
+      unpack' (pack' (minBound :: Int)) `shouldBe` Right (minBound :: Int)
+      unpack' (pack' (maxBound :: Int)) `shouldBe` Right (maxBound :: Int)
+      unpack' (pack' (minBound :: Word8)) `shouldBe` Right (minBound :: Word8)
+      unpack' (pack' (maxBound :: Word8)) `shouldBe` Right (maxBound :: Word8)
+      unpack' (pack' (minBound :: Word16)) `shouldBe` Right (minBound :: Word16)
+      unpack' (pack' (maxBound :: Word16)) `shouldBe` Right (maxBound :: Word16)
+      unpack' (pack' (minBound :: Word32)) `shouldBe` Right (minBound :: Word32)
+      unpack' (pack' (maxBound :: Word32)) `shouldBe` Right (maxBound :: Word32)
+
+    it "fails with IntOutOfRange when decoded value exceeds target bounds" $ do
+      (fromPs (PsInteger 128) :: Either PackStreamError Int8) `shouldBe` Left (IntOutOfRange 128 "Int8")
+      (fromPs (PsInteger (-129)) :: Either PackStreamError Int8) `shouldBe` Left (IntOutOfRange (-129) "Int8")
+      (fromPs (PsInteger (-1)) :: Either PackStreamError Word8) `shouldBe` Left (IntOutOfRange (-1) "Word8")
+      (fromPs (PsInteger 256) :: Either PackStreamError Word8) `shouldBe` Left (IntOutOfRange 256 "Word8")
+      (fromPs (PsInteger 65536) :: Either PackStreamError Word16) `shouldBe` Left (IntOutOfRange 65536 "Word16")
+      (fromPs (PsInteger (-1)) :: Either PackStreamError Word32) `shouldBe` Left (IntOutOfRange (-1) "Word32")
+      (fromPs (PsInteger 4294967296) :: Either PackStreamError Word32) `shouldBe` Left (IntOutOfRange 4294967296 "Word32")
+      (fromPs (PsInteger 32768) :: Either PackStreamError Int16) `shouldBe` Left (IntOutOfRange 32768 "Int16")
+      (fromPs (PsInteger 2147483648) :: Either PackStreamError Int32) `shouldBe` Left (IntOutOfRange 2147483648 "Int32")
+
+  describe "Containers, Maybe, lazy ByteString/Text, and direct builders" $ do
+    it "round-trips Maybe, Vector, List, NonEmpty, and HashMap" $ do
+      unpack' (pack' (Nothing :: Maybe Int64)) `shouldBe` Right (Nothing :: Maybe Int64)
+      unpack' (pack' (Just (42 :: Int64))) `shouldBe` Right (Just (42 :: Int64))
+      unpack' (pack' (V.fromList [1 :: Int64, 2, 3])) `shouldBe` Right (V.fromList [1 :: Int64, 2, 3])
+      unpack' (pack' ([1 :: Int64, 2, 3])) `shouldBe` Right ([1 :: Int64, 2, 3])
+      unpack' (pack' (1 NE.:| [2, 3 :: Int64])) `shouldBe` Right (1 NE.:| [2, 3 :: Int64])
+      (fromPs (PsList V.empty) :: Either PackStreamError (NE.NonEmpty Int64))
+        `shouldBe` Left (DecodeFailure "expected non-empty PsList, got empty PsList")
+
+      let hm :: HM.HashMap T.Text Int64
+          hm = HM.fromList [("alpha", 1), ("beta", 2), ("gamma", 3)]
+      unpack' (pack' hm) `shouldBe` Right hm
+      BL.toStrict (BSB.toLazyByteString (packBuilder hm))
+        `shouldBe` BL.toStrict (BSB.toLazyByteString (putPs (toPs hm)))
+
+    it "round-trips multi-chunk lazy ByteString and lazy Text" $ do
+      let lbs = BL.fromChunks ["hello ", "packstream ", "\x00\xFF"]
+          lt  = TL.fromChunks ["hello ", "\x1F600 ", "world"]
+      unpack' (pack' lbs) `shouldBe` Right lbs
+      unpack' (pack' lt) `shouldBe` Right lt
+      pack' lbs `shouldBe` pack' (BL.toStrict lbs)
+      pack' lt `shouldBe` pack' (TL.toStrict lt)
+
+    it "packEither and packEither' agree with pack and pack'" $ do
+      let sample = structure2 0x4E (PsInteger 99) (PsDictionary (HM.singleton "k" (PsString "v")))
+      packEither sample `shouldBe` Right (pack sample)
+      packEither' sample `shouldBe` Right (pack' sample)
+
+  describe "Decoding helpers and error rendering" $ do
+    it "with* helpers unwrap matching constructors and report TypeMismatch otherwise" $ do
+      withNull "Null" (Right ()) PsNull `shouldBe` Right ()
+      withNull "Null" (Right ()) (PsInteger 1) `shouldBe` Left (TypeMismatch "Null" "PsInteger")
+      withBoolean "Bool" Right (PsBoolean True) `shouldBe` Right True
+      withInteger "Int" Right (PsInteger 7) `shouldBe` Right 7
+      withFloat "Float" Right (PsFloat 2.5) `shouldBe` Right 2.5
+      withBytes "Bytes" Right (PsBytes "ab") `shouldBe` Right "ab"
+      withString "String" Right (PsString "cd") `shouldBe` Right "cd"
+      withList "List" (Right . V.length) (PsList (V.singleton PsNull)) `shouldBe` Right 1
+      withDictionary "Dict" (Right . HM.size) (PsDictionary HM.empty) `shouldBe` Right 0
+      withStructure "Struct" (\t fs -> Right (t, V.length fs)) (structure1 0x44 (PsInteger 1))
+        `shouldBe` Right (0x44, 1)
+      psTypeName (structure0 0x4E) `shouldBe` "PsStructure(0x4E)"
+
+    it "withTaggedStructure and decodeField1 check tag and arity precisely" $ do
+      let datePs = structure1 0x44 (PsInteger 19737)
+          badArity = structure2 0x44 (PsInteger 1) (PsInteger 2)
+          wrongTag = structure1 0x4E (PsInteger 1)
+      withTaggedStructure "Date" 0x44 1 (decodeField1 @Int64 0x44) datePs `shouldBe` Right 19737
+      withTaggedStructure "Date" 0x44 1 (decodeField1 @Int64 0x44) badArity
+        `shouldBe` Left (StructureArityMismatch 0x44 1 2)
+      withTaggedStructure "Date" 0x44 1 (decodeField1 @Int64 0x44) wrongTag
+        `shouldBe` Left (TypeMismatch "Date" "PsStructure(0x4E)")
+      (decodeField1 0x44 V.empty :: Either PackStreamError Int64)
+        `shouldBe` Left (StructureArityMismatch 0x44 1 0)
+
+    it "lookupRequired and lookupOptional handle present, null, missing, and wrong-type keys" $ do
+      let m = HM.fromList [("id", PsInteger 7), ("empty", PsNull), ("bad", PsString "nope")]
+      (lookupRequired "id" m :: Either PackStreamError Int64) `shouldBe` Right 7
+      (lookupRequired "missing" m :: Either PackStreamError Int64) `shouldBe` Left (MissingKey "missing")
+      (lookupRequired "bad" m :: Either PackStreamError Int64) `shouldBe` Left (TypeMismatch "Int64" "PsString")
+
+      (lookupOptional "id" m :: Either PackStreamError (Maybe Int64)) `shouldBe` Right (Just 7)
+      (lookupOptional "empty" m :: Either PackStreamError (Maybe Int64)) `shouldBe` Right Nothing
+      (lookupOptional "missing" m :: Either PackStreamError (Maybe Int64)) `shouldBe` Right Nothing
+      (lookupOptional "bad" m :: Either PackStreamError (Maybe Int64)) `shouldBe` Left (TypeMismatch "Int64" "PsString")
+
+    it "renderPackStreamError and displayException produce non-empty Text for all constructors" $ do
+      let errs =
+            [ UnexpectedEOF
+            , TrailingBytes 4
+            , ReservedTag 0xD3
+            , InvalidUtf8
+            , DepthLimitExceeded 128
+            , LengthExceedsInput 999 4
+            , TypeMismatch "Int64" "PsString"
+            , IntOutOfRange 256 "Word8"
+            , MissingKey "name"
+            , StructureTooLarge 16
+            , StructureArityMismatch 0x4E 3 2
+            , SizeLimitExceeded "PsBytes" 5000000000
+            , DecodeFailure "empty"
             ]
-      forM_ cases $ \bs ->
-        case (unpack' bs :: Either T.Text Ps) of
-          Left _  -> pure ()
-          Right v -> expectationFailure $ "Truncated input must fail, got: " <> show v
+      forM_ errs $ \e -> do
+        let rendered = renderPackStreamError e
+        T.null rendered `shouldBe` False
+        displayException e `shouldBe` T.unpack rendered
+        rnf e `shouldBe` ()
 
 
--- = Audit regression tests (PSInteger, 9-tuple, NFData, Generic)
+-- = 5. QuickCheck property and fuzz tests
 
-auditRegressionTests :: TopSpec
-auditRegressionTests = describe "PackStream audit regressions" $ do
+quickcheckTests :: TopSpec
+quickcheckTests = describe "QuickCheck properties and fuzz resilience" $ do
+  it "Ps round-trips through pack/pack'/packBuilder/packEither and unpack' (1000 cases)" $ do
+    r <- liftIO $ quickCheckWithResult stdArgs { maxSuccess = 1000 } $ \(ps :: Ps) ->
+      let strictEnc = pack' ps
+          lazyEnc   = pack ps
+          bldrEnc   = BL.toStrict (BSB.toLazyByteString (packBuilder ps))
+      in unpack' strictEnc == Right ps
+           && BL.toStrict lazyEnc == strictEnc
+           && bldrEnc == strictEnc
+           && packEither' ps == Right strictEnc
+    liftIO $ assertQC r
 
-  describe "PSInteger arithmetic and bounds" $ do
-    it "Bounded maxBound is 2^63-1 (not -1) and minBound is -2^63" $ do
-      toInteger (maxBound :: PSInteger) `shouldBe` 9223372036854775807
-      toInteger (minBound :: PSInteger) `shouldBe` (-9223372036854775808)
-      fromPSInteger (maxBound :: PSInteger) `shouldBe` Just (maxBound :: Int64)
-      fromPSInteger (minBound :: PSInteger) `shouldBe` Just (minBound :: Int64)
+  it "Text direct UTF-8 builder matches encodeUtf8 payload bytes (500 cases)" $ do
+    r <- liftIO $ quickCheckWithResult stdArgs { maxSuccess = 500 } $ \(str :: String) ->
+      let txt = T.pack str
+          utf8 = TE.encodeUtf8 txt
+          enc = pack' txt
+      in unpack' enc == Right txt && BS.isSuffixOf utf8 enc
+    liftIO $ assertQC r
 
-    it "fromIntegerTry enforces exact [-2^63, 2^63-1] range" $ do
-      fromIntegerTry (-9223372036854775809) `shouldBe` Left Underflow
-      fromIntegerTry (-9223372036854775808) `shouldBe` Right minBound
-      fromIntegerTry 9223372036854775807    `shouldBe` Right maxBound
-      fromIntegerTry 9223372036854775808    `shouldBe` Left Overflow
-      fromIntegerTry 18446744073709551615   `shouldBe` Left Overflow
-
-    it "Num operations (+, -, *, abs, signum) work properly" $ do
-      ((1 :: PSInteger) + 2) `shouldBe` 3
-      (((-10) :: PSInteger) + 3) `shouldBe` (-7)
-      ((10 :: PSInteger) - 25) `shouldBe` (-15)
-      ((6 :: PSInteger) * 7) `shouldBe` 42
-      (((-6) :: PSInteger) * (-7)) `shouldBe` 42
-      ((0 :: PSInteger) * 0) `shouldBe` 0
-      abs ((-5) :: PSInteger) `shouldBe` 5
-      abs (0 :: PSInteger) `shouldBe` 0
-      signum ((-5) :: PSInteger) `shouldBe` (-1)
-      signum (0 :: PSInteger) `shouldBe` 0
-      signum (5 :: PSInteger) `shouldBe` 1
-
-    it "Num operations throw Overflow/Underflow on out-of-range results" $ do
-      r1 <- liftIO $ try @ArithException $ evaluate ((maxBound :: PSInteger) + 1)
-      r1 `shouldBe` Left Overflow
-      r2 <- liftIO $ try @ArithException $ evaluate ((minBound :: PSInteger) + (-1))
-      r2 `shouldBe` Left Underflow
-      r3 <- liftIO $ try @ArithException $ evaluate ((minBound :: PSInteger) + minBound)
-      r3 `shouldBe` Left Underflow
-      r4 <- liftIO $ try @ArithException $ evaluate ((maxBound :: PSInteger) * 2)
-      r4 `shouldBe` Left Overflow
-      r5 <- liftIO $ try @ArithException $ evaluate (abs (minBound :: PSInteger))
-      r5 `shouldBe` Left Overflow
-      r6 <- liftIO $ try @ArithException $ evaluate (quotRem (minBound :: PSInteger) (-1))
-      r6 `shouldBe` Left Overflow
-      r7 <- liftIO $ try @ArithException $ evaluate (quotRem (1 :: PSInteger) 0)
-      r7 `shouldBe` Left DivideByZero
-
-    it "negate of minBound wraps to minBound and subtraction edge cases work" $ do
-      negate (minBound :: PSInteger) `shouldBe` (minBound :: PSInteger)
-      ((0 :: PSInteger) - 3) `shouldBe` (-3)
-      ((5 :: PSInteger) - 0) `shouldBe` 5
-
-    it "addition agrees with Int64 widening on 1000 random pairs" $ do
-      r <- liftIO $ quickCheckWithResult stdArgs { maxSuccess = 1000 } $ \(a :: Int64) (b :: Int64) ->
-        let sumI = toInteger a + toInteger b
-            fits = sumI <= toInteger (maxBound :: Int64)
-                   && sumI >= toInteger (minBound :: Int64)
-        in not fits || (toPSInteger a + toPSInteger b == toPSInteger (a + b))
-      liftIO $ assertQC r
-
-    it "multiplication agrees with Int64 widening on 1000 random pairs" $ do
-      r <- liftIO $ quickCheckWithResult stdArgs { maxSuccess = 1000 } $ \(a :: Int64) (b :: Int64) ->
-        let prod = toInteger a * toInteger b
-            fits = prod <= toInteger (maxBound :: Int64)
-                   && prod >= toInteger (minBound :: Int64)
-        in not fits || (toPSInteger a * toPSInteger b == toPSInteger (a * b))
-      liftIO $ assertQC r
-
-  describe "9-tuple toBinary header" $ do
-    it "round-trips 9-tuple through pack'/unpack' with list header 0x99" $ do
-      let t9 = (1 :: Int64, 2 :: Int64, 3 :: Int64, 4 :: Int64, 5 :: Int64, 6 :: Int64, 7 :: Int64, 8 :: Int64, 9 :: Int64)
-          enc = pack' t9
-      BS.head enc `shouldBe` 0x99
-      unpack' enc `shouldBe` Right t9
-
-  describe "NFData Ps" $ do
-    it "forces fields inside PsStructure" $ do
-      let s = PsStructure 0x4E (V.singleton (error "boom"))
-      res <- liftIO $ try @ErrorCall $ evaluate (rnf s)
-      case res of
-        Left _   -> pure ()
-        Right () -> expectationFailure "rnf should have forced PsStructure fields"
-
-  describe "GenericPackStream sum tags" $ do
-    it "round-trips valid constructors and rejects negative tag code" $ do
-      fromPs (toPs SumA) `shouldBe` R.Success SumA
-      fromPs (toPs (SumB 42)) `shouldBe` R.Success (SumB 42)
-      case (fromPs (PsInteger (-1)) :: R.Result SampleSum) of
-        R.Error _   -> pure ()
-        R.Success v -> expectationFailure $ "Negative sum tag should fail, got: " <> show v
-      case (fromPs (PsList (V.fromList [PsInteger (-1), PsInteger 42])) :: R.Result SampleSum) of
-        R.Error _   -> pure ()
-        R.Success v -> expectationFailure $ "Negative tagged sum should fail, got: " <> show v
-
-
--- = Time PackStream instances (Data.PackStream.Time)
-
-timeInstanceTests :: TopSpec
-timeInstanceTests = describe "PackStream instances for time types" $ do
-  let
-    asDateTime :: Ps -> Maybe (Int64, Int64, Int64)
-    asDateTime (PsStructure 0x49 fs) | V.length fs == 3 =
-      case (fs V.! 0, fs V.! 1, fs V.! 2) of
-        (PsInteger s, PsInteger ns, PsInteger o) ->
-          Just (fromIntegral s, fromIntegral ns, fromIntegral o)
-        _ -> Nothing
-    asDateTime _ = Nothing
-
-    asDate :: Ps -> Maybe Int64
-    asDate (PsStructure 0x44 fs) | V.length fs == 1 =
-      case fs V.! 0 of
-        PsInteger d -> Just (fromIntegral d)
-        _ -> Nothing
-    asDate _ = Nothing
-
-    asLocalT :: Ps -> Maybe Int64
-    asLocalT (PsStructure 0x74 fs) | V.length fs == 1 =
-      case fs V.! 0 of
-        PsInteger ns -> Just (fromIntegral ns)
-        _ -> Nothing
-    asLocalT _ = Nothing
-
-  it "UTCTime encodes as a DateTime structure (tag 0x49, three Int64 fields)" $ do
-    let t = TimeClock.UTCTime
-              (TimeCal.fromGregorian 2024 1 15)
-              (TimeClock.secondsToDiffTime 3600)
-    case asDateTime (toPs t) of
-      Just (s, ns, o) -> do
-        ns `shouldBe` 0
-        o  `shouldBe` 0
-        -- 2024-01-15 00:00 UTC + 1h = 1705280400 seconds.
-        s  `shouldBe` 1705280400
-      Nothing -> expectationFailure "expected DateTime structure"
-
-  it "UTCTime round-trips (whole seconds)" $ do
-    let t = TimeClock.UTCTime
-              (TimeCal.fromGregorian 2026 6 4)
-              (TimeClock.secondsToDiffTime 12345)
-    case fromPs (toPs t) :: R.Result TimeClock.UTCTime of
-      R.Success t' -> t' `shouldBe` t
-      R.Error e    -> expectationFailure (T.unpack e)
-
-  it "UTCTime round-trips with nanosecond precision" $ do
-    let t = TimeClock.UTCTime
-              (TimeCal.fromGregorian 2026 1 1)
-              (TimeClock.picosecondsToDiffTime 123456789000)
-    case fromPs (toPs t) :: R.Result TimeClock.UTCTime of
-      R.Success t' -> t' `shouldBe` t
-      R.Error e    -> expectationFailure (T.unpack e)
-
-  it "UTCTime round-trips pre-1970 timestamps with nanoseconds" $ do
-    let t = TimeClock.UTCTime
-              (TimeCal.fromGregorian 1969 12 31)
-              (TimeClock.picosecondsToDiffTime 86399_250000000_000)
-    case asDateTime (toPs t) of
-      Just (s, ns, o) -> do
-        s  `shouldBe` (-1)
-        ns `shouldBe` 250_000_000
-        o  `shouldBe` 0
-      Nothing -> expectationFailure "expected DateTime structure"
-    case fromPs (toPs t) :: R.Result TimeClock.UTCTime of
-      R.Success t' -> t' `shouldBe` t
-      R.Error e    -> expectationFailure (T.unpack e)
-
-  it "UTCTime fromPs treats Bolt v5+ DateTime seconds as UTC (does not shift by tz_offset_seconds)" $ do
-    -- 2024-01-15T01:00:00Z rendered with +02:00 offset:
-    -- In Bolt v5+ (0x49), seconds is already UTC epoch (1705280400) regardless of tz_offset_seconds.
-    let expected = TimeClock.UTCTime
-                     (TimeCal.fromGregorian 2024 1 15)
-                     (TimeClock.secondsToDiffTime 3600)
-        wireWithOffset = PsStructure 0x49 $ V.fromList
-                           [ toPs (1705280400 :: Int64)
-                           , toPs (0          :: Int64)
-                           , toPs (7200       :: Int64)
-                           ]
-    case fromPs wireWithOffset :: R.Result TimeClock.UTCTime of
-      R.Success t' -> t' `shouldBe` expected
-      R.Error e    -> expectationFailure (T.unpack e)
-
-  it "UTCTime fromPs rejects out-of-range nanoseconds" $ do
-    forM_ [-1 :: Int64, 1_000_000_000] $ \badNs -> do
-      let bad = PsStructure 0x49 $ V.fromList
-                  [ toPs (1705280400 :: Int64)
-                  , toPs badNs
-                  , toPs (0          :: Int64)
-                  ]
-      case fromPs bad :: R.Result TimeClock.UTCTime of
-        R.Success v -> expectationFailure $ "Expected failure for ns=" <> show badNs <> ", got: " <> show v
-        R.Error _   -> pure ()
-
-  it "Day encodes as a Date structure (tag 0x44, single Int64 field)" $ do
-    let d = TimeCal.fromGregorian 2024 1 15
-    case asDate (toPs d) of
-      Just n  -> n `shouldBe` 19737  -- days 1970-01-01 .. 2024-01-15
-      Nothing -> expectationFailure "expected Date structure"
-
-  it "Day round-trips (post-epoch and pre-epoch)" $ do
-    forM_ [TimeCal.fromGregorian 2026 6 4, TimeCal.fromGregorian 1960 2 29] $ \d ->
-      case fromPs (toPs d) :: R.Result TimeCal.Day of
-        R.Success d' -> d' `shouldBe` d
-        R.Error e    -> expectationFailure (T.unpack e)
-
-  it "TimeOfDay encodes as a LocalTime structure (tag 0x74, ns-since-midnight)" $ do
-    let tod = TimeLT.TimeOfDay 14 30 45.5
-    case asLocalT (toPs tod) of
-      Just ns -> ns `shouldBe` 52245500000000
-      Nothing -> expectationFailure "expected LocalTime structure"
-
-  it "TimeOfDay round-trips" $ do
-    let tod = TimeLT.TimeOfDay 14 30 45.123456
-    case fromPs (toPs tod) :: R.Result TimeLT.TimeOfDay of
-      R.Success tod' -> tod' `shouldBe` tod
-      R.Error e      -> expectationFailure (T.unpack e)
-
-  it "TimeOfDay fromPs rejects out-of-range nanoseconds" $ do
-    forM_ [-1 :: Int64, 86_400_000_000_000] $ \badNs -> do
-      let bad = PsStructure 0x74 $ V.singleton (toPs badNs)
-      case fromPs bad :: R.Result TimeLT.TimeOfDay of
-        R.Success v -> expectationFailure $ "Expected failure for ns=" <> show badNs <> ", got: " <> show v
-        R.Error _   -> pure ()
-
-  it "UTCTime fromPs decodes Bolt v5+ DateTimeZoneId (sig 0x69) and validates tz_id" $ do
-    let expected = TimeClock.UTCTime
-                     (TimeCal.fromGregorian 2024 1 15)
-                     (TimeClock.picosecondsToDiffTime 3600_123456789_000)
-        wireZoneId = PsStructure 0x69 $ V.fromList
-                       [ toPs (1705280400  :: Int64)
-                       , toPs (123_456_789 :: Int64)
-                       , PsString "Europe/Amsterdam"
-                       ]
-        badZoneId = PsStructure 0x69 $ V.fromList
-                      [ toPs (1705280400 :: Int64)
-                      , toPs (0          :: Int64)
-                      , toPs (3600       :: Int64)
-                      ]
-    case fromPs wireZoneId :: R.Result TimeClock.UTCTime of
-      R.Success t' -> t' `shouldBe` expected
-      R.Error e    -> expectationFailure (T.unpack e)
-    case fromPs badZoneId :: R.Result TimeClock.UTCTime of
-      R.Success v -> expectationFailure $ "Expected failure for non-Text tz_id, got: " <> show v
-      R.Error _   -> pure ()
-
-  it "TimeOfDay toPs clamps leap seconds to 23:59:59.999999999 so wire stays valid" $ do
-    let leap = TimeLT.TimeOfDay 23 59 60.5
-    case asLocalT (toPs leap) of
-      Just ns -> ns `shouldBe` 86_399_999_999_999
-      Nothing -> expectationFailure "expected LocalTime structure"
-    case fromPs (toPs leap) :: R.Result TimeLT.TimeOfDay of
-      R.Success tod' -> tod' `shouldBe` TimeLT.TimeOfDay 23 59 59.999999999
-      R.Error e      -> expectationFailure (T.unpack e)
-
-  it "UTCTime toPs clamps astronomical timestamps monotonically at Int64 bounds" $ do
-    let farFuture = TimeClock.UTCTime
-                      (TimeCal.addDays (toInteger (maxBound :: Int64) `div` 86400 + 10) (TimeCal.fromGregorian 1970 1 1))
-                      0
-        farPast   = TimeClock.UTCTime
-                      (TimeCal.addDays (toInteger (minBound :: Int64) `div` 86400 - 10) (TimeCal.fromGregorian 1970 1 1))
-                      (TimeClock.picosecondsToDiffTime 500_000_000_000)
-    asDateTime (toPs farFuture) `shouldBe` Just (maxBound, 999_999_999, 0)
-    asDateTime (toPs farPast)   `shouldBe` Just (minBound, 0, 0)
-
-  it "Day toPs clamps astronomical dates instead of wrapping Int64" $ do
-    let farFuture = TimeCal.addDays (toInteger (maxBound :: Int64) + 100) (TimeCal.fromGregorian 1970 1 1)
-        farPast   = TimeCal.addDays (toInteger (minBound :: Int64) - 100) (TimeCal.fromGregorian 1970 1 1)
-    asDate (toPs farFuture) `shouldBe` Just maxBound
-    asDate (toPs farPast)   `shouldBe` Just minBound
-
-  it "UTCTime, Day, and TimeOfDay round-trip through binary wire pack'/unpack'" $ do
-    let t   = TimeClock.UTCTime (TimeCal.fromGregorian 2026 6 4) (TimeClock.picosecondsToDiffTime 123456789000)
-        d   = TimeCal.fromGregorian 2026 6 4
-        tod = TimeLT.TimeOfDay 14 30 45.123456789
-    unpack' (pack' t) `shouldBe` Right t
-    unpack' (pack' d) `shouldBe` Right d
-    unpack' (pack' tod) `shouldBe` Right tod
-
-  it "UTCTime, Day, and TimeOfDay fromPs fail cleanly on a wrong tag" $ do
-    let bad = PsList V.empty
-    case fromPs bad :: R.Result TimeClock.UTCTime of
-      R.Success _ -> expectationFailure "expected Failure for UTCTime on wrong shape"
-      R.Error _   -> pure ()
-    case fromPs bad :: R.Result TimeCal.Day of
-      R.Success _ -> expectationFailure "expected Failure for Day on wrong shape"
-      R.Error _   -> pure ()
-    case fromPs bad :: R.Result TimeLT.TimeOfDay of
-      R.Success _ -> expectationFailure "expected Failure for TimeOfDay on wrong shape"
-      R.Error _   -> pure ()
+  it "arbitrary random wire bytes never throw exceptions from unpack' (2000 cases)" $ do
+    r <- liftIO $ quickCheckWithResult stdArgs { maxSuccess = 2000 } $ \(bytes :: [Word8]) ->
+      QC.ioProperty $ do
+        res <- try @SomeException $ evaluate $ case unpack' (BS.pack bytes) of
+          Left err -> rnf err `seq` True
+          Right (ps :: Ps) -> rnf ps `seq` True
+        pure $ case res of
+          Right True -> True
+          _          -> False
+    liftIO $ assertQC r
 
 
 -- = Main
@@ -784,6 +666,6 @@ main :: IO ()
 main = runSandwichWithCommandLineArgs defaultOptions $ do
   packstreamRoundTripTests
   wireByteTests
-  auditRegressionTests
+  safetyAndErrorTests
+  typeclassAndHelperTests
   quickcheckTests
-  timeInstanceTests

@@ -3,7 +3,4 @@ resolver: lts-22.44
 packages:
 - .
 
-extra-deps:
-- persist-1.0.0.0
-
 system-ghc: true
