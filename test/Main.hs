@@ -9,6 +9,7 @@ import           Control.Monad.IO.Class   (liftIO)
 import qualified Data.ByteString          as BS
 import qualified Data.ByteString.Builder  as BSB
 import qualified Data.ByteString.Lazy     as BL
+import qualified Data.ByteString.Unsafe   as BSU
 import qualified Data.HashMap.Strict      as HM
 import           Data.Int                 (Int16, Int32, Int64, Int8)
 import qualified Data.List.NonEmpty       as NE
@@ -276,9 +277,23 @@ wireByteTests = describe "PackStream v1 wire-byte specification" $ do
       BS.take 2 encoded `shouldBe` BS.pack [0xD0, 20]
       unpack' encoded `shouldBe` Right (PsString emojis)
 
-    it "rejects invalid UTF-8 bytes with InvalidUtf8" $ do
-      let invalidUtf8 = BS.pack [0x82, 0xFF, 0xFE]
-      (unpack' invalidUtf8 :: Either PackStreamError Ps) `shouldBe` Left InvalidUtf8
+    it "rejects invalid, overlong, surrogate, and truncated UTF-8 in strings and dictionary keys" $ do
+      let badStrings =
+            [ BS.pack [0x82, 0xFF, 0xFE]             -- invalid lead bytes
+            , BS.pack [0x82, 0xC0, 0xAF]             -- overlong '/'
+            , BS.pack [0x83, 0xED, 0xA0, 0x80]       -- UTF-16 surrogate U+D800
+            , BS.pack [0x82, 0xE2, 0x82]             -- truncated 3-byte sequence
+            , BS.pack [0xA1, 0x82, 0xFF, 0xFE, 0x01] -- invalid UTF-8 in dictionary key
+            ]
+      forM_ badStrings $ \bs ->
+        (unpack' bs :: Either PackStreamError Ps) `shouldBe` Left InvalidUtf8
+
+    it "encodes sliced multi-byte Text accurately at non-zero offsets" $ do
+      let baseTxt = "\x1F600\x4E2D\x6587\x1F680xyz"
+          sliced  = T.take 3 (T.drop 1 baseTxt)
+          enc     = pack' sliced
+      unpack' enc `shouldBe` Right sliced
+      BS.isSuffixOf (TE.encodeUtf8 sliced) enc `shouldBe` True
 
   describe "Bytes (BYTES_8 = 0xCC, BYTES_16 = 0xCD, BYTES_32 = 0xCE)" $ do
     it "BYTES_8 (0xCC) for 0 and 255 bytes" $ do
@@ -314,11 +329,15 @@ wireByteTests = describe "PackStream v1 wire-byte specification" $ do
       BS.head enc15 `shouldBe` 0x9F
       unpack' enc15 `shouldBe` Right l15
 
-    it "LIST_8 (0xD4) for 16 and 255 elements" $ do
+    it "LIST_8 (0xD4) for 16, growth thresholds (63..129), and 255 elements" $ do
       let l16 = PsList (V.replicate 16 PsNull)
           enc16 = pack' l16
       BS.take 2 enc16 `shouldBe` BS.pack [0xD4, 0x10]
       unpack' enc16 `shouldBe` Right l16
+
+      forM_ [63, 64, 65, 127, 128, 129 :: Int] $ \n -> do
+        let lst = PsList (V.generate n (PsInteger . fromIntegral))
+        unpack' (pack' lst) `shouldBe` Right lst
 
       let l255 = PsList (V.replicate 255 PsNull)
           enc255 = pack' l255
@@ -484,17 +503,44 @@ safetyAndErrorTests = describe "Safety, bounds, and malformed wire inputs" $ do
       Left _   -> pure ()
       Right () -> expectationFailure "rnf should have forced PsStructure fields"
 
+  it "resists 127-nested oversized LIST_32 pre-allocation bomb without excessive RAM" $ do
+    -- Each of 127 nested LIST_32 headers passes depth <= 128 and n <= remaining,
+    -- then fails immediately on reserved tag 0xC4. Incremental vector growth
+    -- keeps peak allocation tiny (~65 KB) instead of 127 * 200k * 8 bytes (~203 MB).
+    let n :: Word32
+        n = 200_000
+        hdr i =
+          let cnt = n - fromIntegral (i * 5)
+          in BS.pack
+               [ 0xD6
+               , fromIntegral (cnt `div` 16_777_216)
+               , fromIntegral ((cnt `div` 65_536) `mod` 256)
+               , fromIntegral ((cnt `div` 256) `mod` 256)
+               , fromIntegral (cnt `mod` 256)
+               ]
+        bomb =
+          BS.concat [hdr i | i <- [0 .. 126 :: Int]]
+            <> BS.singleton 0xC4
+            <> BS.replicate (fromIntegral n) 0xC0
+    (unpack' bomb :: Either PackStreamError Ps) `shouldBe` Left (ReservedTag 0xC4)
+
   it "decoded PsBytes is copied and detached from the source input buffer" $ do
     let payload = "small-bytes"
         wire = pack' (PsList (V.fromList [PsBytes payload, PsBytes (BS.replicate 4096 0xAA)]))
+        isInsideBuffer :: BS.ByteString -> BS.ByteString -> IO Bool
+        isInsideBuffer parent child =
+          BSU.unsafeUseAsCStringLen parent $ \(pParent, parentLen) ->
+            BSU.unsafeUseAsCStringLen child $ \(pChild, _) ->
+              pure (pChild >= pParent && pChild < plusPtr pParent parentLen)
+    -- Positive control: a raw slice shares the parent ForeignPtr.
+    rawSliceInside <- liftIO $ isInsideBuffer wire (BS.take 11 (BS.drop 3 wire))
+    rawSliceInside `shouldBe` True
     case unpack' wire of
       Right (PsList xs) ->
         case xs V.! 0 of
           PsBytes decoded -> do
             decoded `shouldBe` payload
-            insideSource <- liftIO $ BS.useAsCString wire $ \pWire ->
-              BS.useAsCString decoded $ \pDec ->
-                pure (pDec >= pWire && pDec < plusPtr pWire (BS.length wire))
+            insideSource <- liftIO $ isInsideBuffer wire decoded
             insideSource `shouldBe` False
           other -> expectationFailure $ "Expected PsBytes, got: " <> show other
       other -> expectationFailure $ "Expected PsList, got: " <> show other
@@ -551,13 +597,15 @@ typeclassAndHelperTests = describe "PackStream instances, builders, and helpers"
       BL.toStrict (BSB.toLazyByteString (packBuilder hm))
         `shouldBe` BL.toStrict (BSB.toLazyByteString (putPs (toPs hm)))
 
-    it "round-trips multi-chunk lazy ByteString and lazy Text" $ do
+    it "round-trips multi-chunk and heavily chunked lazy ByteString and lazy Text" $ do
       let lbs = BL.fromChunks ["hello ", "packstream ", "\x00\xFF"]
           lt  = TL.fromChunks ["hello ", "\x1F600 ", "world"]
+          manyChunks = TL.fromChunks (replicate 50_000 "ab")
       unpack' (pack' lbs) `shouldBe` Right lbs
       unpack' (pack' lt) `shouldBe` Right lt
       pack' lbs `shouldBe` pack' (BL.toStrict lbs)
       pack' lt `shouldBe` pack' (TL.toStrict lt)
+      unpack' (pack' manyChunks) `shouldBe` Right manyChunks
 
     it "packEither and packEither' agree with pack and pack'" $ do
       let sample = structure2 0x4E (PsInteger 99) (PsDictionary (HM.singleton "k" (PsString "v")))

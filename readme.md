@@ -93,6 +93,7 @@ Structures carry a signature tag byte and 0 to 15 positional fields:
 ```haskell
 import Data.PackStream
 import Data.Int (Int64)
+import qualified Data.Vector as V
 
 -- A Date structure (tag 0x44) with one field: days since Unix epoch
 let date = structure1 0x44 (PsInteger 19737)
@@ -102,7 +103,8 @@ newtype MyDate = MyDate { days :: Int64 }
 
 instance PackStream MyDate where
   toPs (MyDate d) = structure1 0x44 (toPs d)
-  fromPs = withTaggedStructure "MyDate" 0x44 1 (fmap MyDate . decodeField1 0x44)
+  fromPs = withTaggedStructure "MyDate" 0x44 1 $ \fs ->
+    MyDate <$> fromPs (fs V.! 0)
 ```
 
 ## Module structure

@@ -4,8 +4,8 @@
 -- Copyright   : (c) 2023-2026 philippedev101
 -- License     : Apache-2.0
 --
--- Canonical PackStream v1 wire encoders targeting 'BSB.Builder' with minimal
--- intermediate allocation.
+-- Canonical PackStream v1 wire encoders targeting
+-- t'Data.ByteString.Builder.Builder' with minimal intermediate allocation.
 module Data.PackStream.Internal.Encode
   ( maxPackStreamSize64
   , exceedsPackStreamSize
@@ -58,9 +58,10 @@ exceedsPackStreamSize64 :: Int64 -> Bool
 exceedsPackStreamSize64 n = n < 0 || n > maxPackStreamSize64
 {-# INLINE exceedsPackStreamSize64 #-}
 
--- | Materialise a 'BSB.Builder' into a lazy 'BL.ByteString' using a compact
--- 256-byte initial buffer strategy to avoid retaining oversized 4 KB buffers
--- for small PackStream values while ramping up to 32 KB chunks for large values.
+-- | Materialise a t'Data.ByteString.Builder.Builder' into a lazy
+-- t'Data.ByteString.Lazy.ByteString' using a compact 256-byte initial buffer
+-- strategy to avoid retaining oversized 4 KB buffers for small PackStream
+-- values while ramping up to 32 KB chunks for large values.
 toLazyBS :: BSB.Builder -> BL.ByteString
 toLazyBS = BSBE.toLazyByteStringWith (BSBE.safeStrategy 256 BSBE.defaultChunkSize) BL.empty
 {-# INLINE toLazyBS #-}
@@ -96,28 +97,35 @@ putDouble :: Double -> BSB.Builder
 putDouble d = BSB.word8 TAG_FLOAT_64 <> BSB.doubleBE d
 {-# INLINE putDouble #-}
 
--- | Encode a strict 'BS.ByteString' as PackStream @BYTES_8@ / @BYTES_16@ / @BYTES_32@.
+-- | Encode a strict t'Data.ByteString.ByteString' as PackStream @BYTES_8@ /
+-- @BYTES_16@ / @BYTES_32@.
 putBytes :: BS.ByteString -> BSB.Builder
 putBytes bs = putBytesHeader (fromIntegral (BS.length bs)) <> BSB.byteString bs
 {-# INLINE putBytes #-}
 
--- | Encode a lazy 'BL.ByteString' directly into the builder without flattening.
+-- | Encode a lazy t'Data.ByteString.Lazy.ByteString' directly into the builder
+-- without flattening.
 putLazyBytes :: BL.ByteString -> BSB.Builder
 putLazyBytes lbs = putBytesHeader (BL.length lbs) <> BSB.lazyByteString lbs
 {-# INLINE putLazyBytes #-}
 
--- | Encode strict 'T.Text' directly from its UTF-8 buffer with zero intermediate
--- 'BS.ByteString' allocation.
+-- | Encode strict t'Data.Text.Text' directly from its UTF-8 buffer with zero
+-- intermediate t'Data.ByteString.ByteString' allocation.
 putText :: T.Text -> BSB.Builder
 putText t = putStringHeader (fromIntegral (TF.lengthWord8 t)) <> TE.encodeUtf8Builder t
 {-# INLINE putText #-}
 
--- | Encode lazy 'TL.Text' chunk-by-chunk directly into the builder.
+-- | Encode lazy t'Data.Text.Lazy.Text' chunk-by-chunk directly into the builder
+-- using constant stack space to sum chunk byte lengths.
 putLazyText :: TL.Text -> BSB.Builder
 putLazyText lt =
-  let !len64 = TL.foldlChunks (\acc c -> acc + fromIntegral (TF.lengthWord8 c)) (0 :: Int64) lt
+  let !len64 = sumChunkBytes 0 (TL.toChunks lt)
   in putStringHeader len64
        <> TL.foldrChunks (\c rest -> TE.encodeUtf8Builder c <> rest) mempty lt
+  where
+    sumChunkBytes :: Int64 -> [T.Text] -> Int64
+    sumChunkBytes !acc []      = acc
+    sumChunkBytes acc (c : cs) = sumChunkBytes (acc + fromIntegral (TF.lengthWord8 c)) cs
 
 -- | Encode a PackStream byte-array header (@BYTES_8@, @BYTES_16@, or @BYTES_32@).
 putBytesHeader :: Int64 -> BSB.Builder

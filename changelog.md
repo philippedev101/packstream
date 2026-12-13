@@ -34,7 +34,7 @@ This major release overhauls `packstream-bolt` into a strict, minimal-dependency
 
 - Replaced the `persist` serialization backend with a custom zero-dependency strict `ByteString` cursor decoder and direct `Data.ByteString.Builder` encoder, dropping `persist`, `int-cast`, `text-show`, `time`, and direct `hashable` dependencies (leaving only `base`, `bytestring`, `deepseq`, `text`, `unordered-containers`, and `vector`).
 - Encoded strict `Text` directly via `Data.Text.Foreign.lengthWord8` and `Data.Text.Encoding.encodeUtf8Builder` without intermediate `ByteString` allocations, and streamed `HashMap Text v`, `NonEmpty`, lazy `ByteString`, and lazy `Text` straight into `Builder` without intermediate container rebuilds.
-- Decoded `PsList` directly into a pre-sized mutable `Vector` in `ST` and `PsDictionary` via a strict fold directly into `Data.HashMap.Strict`, eliminating intermediate list allocations and lazy value thunks.
+- Decoded `PsList` directly into an incrementally grown mutable `Vector` in `ST` (preventing nested pre-allocation memory amplification while keeping single-allocation speed for lists up to 64 elements) and `PsDictionary` via a strict fold directly into `Data.HashMap.Strict`, eliminating intermediate list allocations and lazy value thunks.
 - Detached decoded `PsBytes` payloads with `Data.ByteString.copy` so retaining a small byte array never pins a larger receive buffer in memory.
 - Compacted `pack` / `pack'` initial builder allocation to a 256-byte safe strategy.
 

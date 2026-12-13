@@ -12,7 +12,9 @@
 -- * Enforces a configurable container nesting depth limit to prevent stack or
 --   heap exhaustion on adversarial inputs.
 -- * Rejects all reserved PackStream v1 marker bytes and trailing unread bytes.
--- * Validates declared lengths against remaining bytes before allocating.
+-- * Validates declared lengths against remaining bytes before allocating and
+--   grows list buffers incrementally so nested oversized headers cannot cause
+--   quadratic pre-allocation memory amplification.
 -- * Detaches decoded 'PsBytes' slices via 'Data.ByteString.copy' so retaining
 --   a small byte field never pins a large receive buffer in memory.
 -- * Builds 'PsList', 'PsDictionary', and 'PsStructure' strictly without
@@ -173,19 +175,28 @@ decodePsWithDepth !maxDepth !bs
 
     decodeVectorST :: forall s. Int -> Int -> Int -> ST s (Either PackStreamError (Decoded (V.Vector Ps)))
     decodeVectorST !n !off !childDepth = do
-      mv <- MV.unsafeNew n
-      let go :: Int -> Int -> ST s (Either PackStreamError (Decoded (V.Vector Ps)))
-          go !i !curOff
+      let !initCap = min n 64
+      mv0 <- MV.unsafeNew initCap
+      let go :: MV.MVector s Ps -> Int -> Int -> Int -> ST s (Either PackStreamError (Decoded (V.Vector Ps)))
+          go !mv !cap !i !curOff
             | i >= n = do
                 !v <- V.unsafeFreeze mv
                 pure (Right (Decoded v curOff))
             | otherwise =
                 case decodeValue curOff childDepth of
                   Left err -> pure (Left err)
-                  Right (Decoded val nextOff) -> do
-                    MV.unsafeWrite mv i val
-                    go (i + 1) nextOff
-      go 0 off
+                  Right (Decoded val nextOff) ->
+                    if i < cap
+                      then do
+                        MV.unsafeWrite mv i val
+                        go mv cap (i + 1) nextOff
+                      else do
+                        let !growBy = min (n - cap) cap
+                            !newCap = cap + growBy
+                        mv' <- MV.unsafeGrow mv growBy
+                        MV.unsafeWrite mv' i val
+                        go mv' newCap (i + 1) nextOff
+      go mv0 initCap 0 off
 
     decodeListPayload :: Word32 -> Int -> Int -> Either PackStreamError (Decoded Ps)
     decodeListPayload !declared !off !depth =
