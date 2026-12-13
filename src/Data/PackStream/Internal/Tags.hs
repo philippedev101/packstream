@@ -51,6 +51,7 @@ module Data.PackStream.Internal.Tags
   ) where
 
 import           Data.Bits               (shiftR, (.&.))
+import           Data.Char               (intToDigit, toUpper)
 import qualified Data.Text               as T
 import qualified Data.Text.Lazy.Builder  as TLB
 import           Data.Word               (Word8)
@@ -211,7 +212,5 @@ hexByteBuilder b =
     <> TLB.singleton (nibbleToHex (b .&. 0x0F))
 
 nibbleToHex :: Word8 -> Char
-nibbleToHex n
-  | n < 10    = toEnum (fromEnum '0' + fromIntegral n)
-  | otherwise = toEnum (fromEnum 'A' + fromIntegral n - 10)
+nibbleToHex = toUpper . intToDigit . fromIntegral
 {-# INLINE nibbleToHex #-}

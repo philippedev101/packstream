@@ -4,7 +4,7 @@ import           Test.Sandwich
 
 import           Control.DeepSeq          (rnf)
 import           Control.Exception        (ErrorCall, SomeException, displayException, evaluate, try)
-import           Control.Monad            (forM_)
+import           Control.Monad            (forM_, replicateM)
 import           Control.Monad.IO.Class   (liftIO)
 import qualified Data.ByteString          as BS
 import qualified Data.ByteString.Builder  as BSB
@@ -14,7 +14,7 @@ import qualified Data.HashMap.Strict      as HM
 import           Data.Int                 (Int16, Int32, Int64, Int8)
 import qualified Data.List.NonEmpty       as NE
 import           Data.PackStream
-import           Data.PackStream.Ps       (putPs)
+import           Data.PackStream.Ps       (putPs, validatePsSizes)
 import qualified Data.Text                as T
 import qualified Data.Text.Encoding       as TE
 import qualified Data.Text.Lazy           as TL
@@ -60,7 +60,7 @@ arbitraryPs depth
     smallList :: Gen a -> Gen [a]
     smallList g = do
       n <- chooseInt (0, 3)
-      sequence (replicate n g)
+      replicateM n g
 
     scalarGen :: Gen Ps
     scalarGen = oneof
@@ -86,36 +86,10 @@ assertQC r
 
 packstreamRoundTripTests :: TopSpec
 packstreamRoundTripTests = describe "PackStream round-trips" $ do
-  it "round-trips PsNull and PsBoolean" $ do
-    unpack (pack PsNull) `shouldBe` Right PsNull
-    unpack (pack (PsBoolean True)) `shouldBe` Right (PsBoolean True)
-    unpack (pack (PsBoolean False)) `shouldBe` Right (PsBoolean False)
-
-  it "round-trips PsInteger across all ranges" $ do
-    let vals = [minBound, -2147483649, -2147483648, -32769, -32768, -129, -128, -17, -16, -1, 0, 42, 127, 128, 1000, 32767, 32768, 100000, 2147483647, 2147483648, maxBound] :: [Int64]
-    forM_ vals $ \n ->
-      unpack (pack (PsInteger n)) `shouldBe` Right (PsInteger n)
-
-  it "round-trips PsFloat, PsString, and PsBytes" $ do
-    unpack (pack (PsFloat 3.14)) `shouldBe` Right (PsFloat 3.14)
-    unpack (pack (PsString "")) `shouldBe` Right (PsString "")
-    unpack (pack (PsString "hello world")) `shouldBe` Right (PsString "hello world")
-    unpack (pack (PsString "\x1F600 emoji")) `shouldBe` Right (PsString "\x1F600 emoji")
-    unpack (pack (PsBytes BS.empty)) `shouldBe` Right (PsBytes BS.empty)
-    unpack (pack (PsBytes "\x00\x01\x02\xFF")) `shouldBe` Right (PsBytes "\x00\x01\x02\xFF")
-
-  it "round-trips PsList, PsDictionary, and nested combinations" $ do
-    unpack (pack (PsList V.empty)) `shouldBe` Right (PsList V.empty)
-    let lst = PsList $ V.fromList [PsInteger 1, PsString "two", PsBoolean True]
-    unpack (pack lst) `shouldBe` Right lst
-
-    unpack (pack (PsDictionary HM.empty)) `shouldBe` Right (PsDictionary HM.empty)
-    let dict = PsDictionary $ HM.fromList [("key", PsString "value"), ("num", PsInteger 42)]
-    unpack (pack dict) `shouldBe` Right dict
-
+  it "round-trips nested heterogeneous values via lazy pack/unpack" $ do
     let nested = PsList $ V.fromList
-          [ PsDictionary $ HM.fromList [("a", PsInteger 1)]
-          , PsList $ V.fromList [PsNull, PsBoolean False]
+          [ PsDictionary $ HM.fromList [("a", PsInteger 1), ("key", PsString "\x1F600 emoji")]
+          , PsList $ V.fromList [PsNull, PsBoolean False, PsFloat 3.14, PsBytes "\x00\x01\xFF"]
           , structure2 0x4E (PsInteger 7) (PsString "Person")
           ]
     unpack (pack nested) `shouldBe` Right nested
@@ -397,6 +371,32 @@ wireByteTests = describe "PackStream v1 wire-byte specification" $ do
       BS.take 5 enc65536 `shouldBe` BS.pack [0xDA, 0x00, 0x01, 0x00, 0x00]
       unpack' enc65536 `shouldBe` Right d65536
 
+    it "decodes STRING_8, STRING_16, and STRING_32 dictionary keys and duplicate keys" $ do
+      let k8  = T.replicate 20 "a"
+          k16 = T.replicate 300 "b"
+          k32 = T.replicate 65536 "c"
+          dLong = PsDictionary $ HM.fromList [(k8, PsInteger 1), (k16, PsInteger 2), (k32, PsInteger 3)]
+      unpack' (pack' dLong) `shouldBe` Right dLong
+      -- Hand-crafted STRING_32 dictionary key with short text
+      let craftedKey32 = BS.pack [0xA1, 0xD2, 0x00, 0x00, 0x00, 0x03] <> "key" <> BS.pack [0x07]
+      unpack' craftedKey32 `shouldBe` Right (PsDictionary (HM.singleton "key" (PsInteger 7)))
+      -- Duplicate keys: last entry wins
+      let dupKeys = BS.pack [0xA2, 0x81, 0x61, 0x01, 0x81, 0x61, 0x02]
+      unpack' dupKeys `shouldBe` Right (PsDictionary (HM.singleton "a" (PsInteger 2)))
+
+    it "accepts non-canonical empty containers and strings/bytes on decode" $ do
+      unpack' (BS.pack [0xD0, 0x00]) `shouldBe` Right (PsString "")
+      unpack' (BS.pack [0xD1, 0x00, 0x00]) `shouldBe` Right (PsString "")
+      unpack' (BS.pack [0xD2, 0x00, 0x00, 0x00, 0x00]) `shouldBe` Right (PsString "")
+      unpack' (BS.pack [0xCD, 0x00, 0x00]) `shouldBe` Right (PsBytes BS.empty)
+      unpack' (BS.pack [0xCE, 0x00, 0x00, 0x00, 0x00]) `shouldBe` Right (PsBytes BS.empty)
+      unpack' (BS.pack [0xD4, 0x00]) `shouldBe` Right (PsList V.empty)
+      unpack' (BS.pack [0xD5, 0x00, 0x00]) `shouldBe` Right (PsList V.empty)
+      unpack' (BS.pack [0xD6, 0x00, 0x00, 0x00, 0x00]) `shouldBe` Right (PsList V.empty)
+      unpack' (BS.pack [0xD8, 0x00]) `shouldBe` Right (PsDictionary HM.empty)
+      unpack' (BS.pack [0xD9, 0x00, 0x00]) `shouldBe` Right (PsDictionary HM.empty)
+      unpack' (BS.pack [0xDA, 0x00, 0x00, 0x00, 0x00]) `shouldBe` Right (PsDictionary HM.empty)
+
   describe "Structures (0xB0..0xBF)" $ do
     it "TINY_STRUCT encodes 0, 1, and 15 fields accurately" $ do
       pack' (structure0 0x02) `shouldBe` BS.pack [0xB0, 0x02]
@@ -431,7 +431,7 @@ safetyAndErrorTests = describe "Safety, bounds, and malformed wire inputs" $ do
     (unpack' (pack' (PsInteger 42) <> BS.pack [1, 2, 3]) :: Either PackStreamError Ps) `shouldBe` Left (TrailingBytes 3)
     (unpack (pack (PsString "ok") <> BL.pack [0x00]) :: Either PackStreamError Ps) `shouldBe` Left (TrailingBytes 1)
 
-  it "rejects truncated scalar and container headers with UnexpectedEOF" $ do
+  it "rejects truncated scalar, container, and dict-key headers with UnexpectedEOF" $ do
     let truncated =
           [ BS.pack [0xC8]                   -- INT_8 missing payload
           , BS.pack [0xC9, 0x01]             -- INT_16 missing 1 byte
@@ -442,7 +442,19 @@ safetyAndErrorTests = describe "Safety, bounds, and malformed wire inputs" $ do
           , BS.pack [0xD1, 0x00]             -- STRING_16 truncated length
           , BS.pack [0xD2, 0x00, 0x00]       -- STRING_32 truncated length
           , BS.pack [0xCC]                   -- BYTES_8 missing length
-          , BS.pack [0xB1]                   -- TINY_STRUCT missing tag byte
+          , BS.pack [0xCD, 0x00]             -- BYTES_16 truncated length
+          , BS.pack [0xCE, 0x00, 0x00]       -- BYTES_32 truncated length
+          , BS.pack [0xD4]                   -- LIST_8 missing length
+          , BS.pack [0xD5, 0x00]             -- LIST_16 truncated length
+          , BS.pack [0xD6, 0x00, 0x00]       -- LIST_32 truncated length
+          , BS.pack [0xD8]                   -- DICT_8 missing length
+          , BS.pack [0xD9, 0x00]             -- DICT_16 truncated length
+          , BS.pack [0xDA, 0x00, 0x00]       -- DICT_32 truncated length
+          , BS.pack [0xA2, 0x81, 0x61, 0x01, 0xD0] -- STRING_8 dict key missing length
+          , BS.pack [0xA1, 0xD1, 0x00]             -- STRING_16 dict key truncated length
+          , BS.pack [0xA1, 0xD2, 0x00, 0x00]       -- STRING_32 dict key truncated length
+          , BS.pack [0xB0]                   -- TINY_STRUCT 0 missing tag byte
+          , BS.pack [0xB1]                   -- TINY_STRUCT 1 missing tag byte
           ]
     forM_ truncated $ \bs ->
       (unpack' bs :: Either PackStreamError Ps) `shouldBe` Left UnexpectedEOF
@@ -468,28 +480,40 @@ safetyAndErrorTests = describe "Safety, bounds, and malformed wire inputs" $ do
     (unpack' reservedKey :: Either PackStreamError Ps)
       `shouldBe` Left (ReservedTag 0xC4)
 
-  it "enforces default 128 depth limit on nested lists, dictionaries, and structures" $ do
-    let deepList   = BS.replicate 200 0x91 <> BS.singleton 0xC0
-        deepDict   = BS.concat (replicate 200 (BS.pack [0xA1, 0x81, 0x61])) <> BS.singleton 0xC0
-        deepStruct = BS.concat (replicate 200 (BS.pack [0xB1, 0x4E])) <> BS.singleton 0xC0
-    (unpack' deepList :: Either PackStreamError Ps) `shouldBe` Left (DepthLimitExceeded 128)
-    (unpack' deepDict :: Either PackStreamError Ps) `shouldBe` Left (DepthLimitExceeded 128)
-    (unpack' deepStruct :: Either PackStreamError Ps) `shouldBe` Left (DepthLimitExceeded 128)
+  it "enforces exact default depth boundary (128 passes, 129 fails) on lists, dicts, and structures" $ do
+    let list128   = BS.replicate 128 0x91 <> BS.singleton 0xC0
+        list129   = BS.replicate 129 0x91 <> BS.singleton 0xC0
+        dict128   = BS.concat (replicate 128 (BS.pack [0xA1, 0x81, 0x61])) <> BS.singleton 0xC0
+        dict129   = BS.concat (replicate 129 (BS.pack [0xA1, 0x81, 0x61])) <> BS.singleton 0xC0
+        struct128 = BS.concat (replicate 128 (BS.pack [0xB1, 0x4E])) <> BS.singleton 0xC0
+        struct129 = BS.concat (replicate 129 (BS.pack [0xB1, 0x4E])) <> BS.singleton 0xC0
+    forM_ [list128, dict128, struct128] $ \ok ->
+      case unpack' ok :: Either PackStreamError Ps of
+        Right _  -> pure ()
+        Left err -> expectationFailure $ "Expected depth 128 to succeed, got: " <> displayException err
+    (unpack' list129 :: Either PackStreamError Ps) `shouldBe` Left (DepthLimitExceeded 128)
+    (unpack' dict129 :: Either PackStreamError Ps) `shouldBe` Left (DepthLimitExceeded 128)
+    (unpack' struct129 :: Either PackStreamError Ps) `shouldBe` Left (DepthLimitExceeded 128)
 
-  it "respects custom DecodeLimits (0, 1, 250, negative)" $ do
+  it "respects custom DecodeLimits in both unpackWith and unpackWith' (0, 1, 250, negative)" $ do
+    dlMaxDepth defaultDecodeLimits `shouldBe` 128
+    rnf defaultDecodeLimits `shouldBe` ()
     let lim0   = DecodeLimits { dlMaxDepth = 0 }
         lim1   = DecodeLimits { dlMaxDepth = 1 }
         lim250 = DecodeLimits { dlMaxDepth = 250 }
         limNeg = DecodeLimits { dlMaxDepth = -1 }
     unpackWith' lim0 (pack' PsNull) `shouldBe` Right PsNull
+    unpackWith lim0 (pack PsNull) `shouldBe` Right PsNull
     (unpackWith' lim0 (pack' (PsList V.empty)) :: Either PackStreamError Ps)
+      `shouldBe` Left (DepthLimitExceeded 0)
+    (unpackWith lim0 (pack (PsList V.empty)) :: Either PackStreamError Ps)
       `shouldBe` Left (DepthLimitExceeded 0)
     unpackWith' lim1 (pack' (PsList (V.singleton (PsInteger 1))))
       `shouldBe` Right (PsList (V.singleton (PsInteger 1)))
     (unpackWith' lim1 (pack' (PsList (V.singleton (PsList V.empty)))) :: Either PackStreamError Ps)
       `shouldBe` Left (DepthLimitExceeded 1)
     let deep200 = BS.replicate 200 0x91 <> BS.singleton 0xC0
-    case unpackWith' lim250 deep200 :: Either PackStreamError Ps of
+    case unpackWith lim250 (BL.fromStrict deep200) :: Either PackStreamError Ps of
       Right _  -> pure ()
       Left err -> expectationFailure $ "Expected depth 250 to decode 200-nested list, got: " <> displayException err
     (unpackWith' limNeg (pack' PsNull) :: Either PackStreamError Ps)
@@ -511,13 +535,7 @@ safetyAndErrorTests = describe "Safety, bounds, and malformed wire inputs" $ do
         n = 200_000
         hdr i =
           let cnt = n - fromIntegral (i * 5)
-          in BS.pack
-               [ 0xD6
-               , fromIntegral (cnt `div` 16_777_216)
-               , fromIntegral ((cnt `div` 65_536) `mod` 256)
-               , fromIntegral ((cnt `div` 256) `mod` 256)
-               , fromIntegral (cnt `mod` 256)
-               ]
+          in BL.toStrict (BSB.toLazyByteString (BSB.word8 0xD6 <> BSB.word32BE cnt))
         bomb =
           BS.concat [hdr i | i <- [0 .. 126 :: Int]]
             <> BS.singleton 0xC4
@@ -582,20 +600,34 @@ typeclassAndHelperTests = describe "PackStream instances, builders, and helpers"
       (fromPs (PsInteger 2147483648) :: Either PackStreamError Int32) `shouldBe` Left (IntOutOfRange 2147483648 "Int32")
 
   describe "Containers, Maybe, lazy ByteString/Text, and direct builders" $ do
-    it "round-trips Maybe, Vector, List, NonEmpty, and HashMap" $ do
-      unpack' (pack' (Nothing :: Maybe Int64)) `shouldBe` Right (Nothing :: Maybe Int64)
-      unpack' (pack' (Just (42 :: Int64))) `shouldBe` Right (Just (42 :: Int64))
-      unpack' (pack' (V.fromList [1 :: Int64, 2, 3])) `shouldBe` Right (V.fromList [1 :: Int64, 2, 3])
-      unpack' (pack' ([1 :: Int64, 2, 3])) `shouldBe` Right ([1 :: Int64, 2, 3])
-      unpack' (pack' (1 NE.:| [2, 3 :: Int64])) `shouldBe` Right (1 NE.:| [2, 3 :: Int64])
-      (fromPs (PsList V.empty) :: Either PackStreamError (NE.NonEmpty Int64))
-        `shouldBe` Left (DecodeFailure "expected non-empty PsList, got empty PsList")
+    it "round-trips Maybe, Vector, List, NonEmpty, and HashMap with builder parity and error propagation" $ do
+      let builderBytes :: PackStream a => a -> BS.ByteString
+          builderBytes = BL.toStrict . BSB.toLazyByteString . packBuilder
+          astBytes :: PackStream a => a -> BS.ByteString
+          astBytes = BL.toStrict . BSB.toLazyByteString . putPs . toPs
+          checkParity :: (PackStream a, Eq a, Show a) => a -> IO ()
+          checkParity x = do
+            builderBytes x `shouldBe` astBytes x
+            unpack' (pack' x) `shouldBe` Right x
+
+      liftIO $ checkParity (Nothing :: Maybe Int64)
+      liftIO $ checkParity (Just (42 :: Int64))
+      liftIO $ checkParity (V.fromList [1 :: Int64, 2, 3])
+      liftIO $ checkParity ([1 :: Int64, 2, 3])
+      liftIO $ checkParity (1 NE.:| [2, 3 :: Int64])
 
       let hm :: HM.HashMap T.Text Int64
           hm = HM.fromList [("alpha", 1), ("beta", 2), ("gamma", 3)]
-      unpack' (pack' hm) `shouldBe` Right hm
-      BL.toStrict (BSB.toLazyByteString (packBuilder hm))
-        `shouldBe` BL.toStrict (BSB.toLazyByteString (putPs (toPs hm)))
+      liftIO $ checkParity hm
+
+      (fromPs (PsList V.empty) :: Either PackStreamError (NE.NonEmpty Int64))
+        `shouldBe` Left (DecodeFailure "expected non-empty PsList, got empty PsList")
+      let badList = PsList (V.fromList [PsInteger 1, PsString "bad"])
+          badDict = PsDictionary (HM.fromList [("ok", PsInteger 1), ("bad", PsString "nope")])
+      (fromPs badList :: Either PackStreamError (V.Vector Int64)) `shouldBe` Left (TypeMismatch "Int64" "PsString")
+      (fromPs badList :: Either PackStreamError [Int64]) `shouldBe` Left (TypeMismatch "Int64" "PsString")
+      (fromPs badList :: Either PackStreamError (NE.NonEmpty Int64)) `shouldBe` Left (TypeMismatch "Int64" "PsString")
+      (fromPs badDict :: Either PackStreamError (HM.HashMap T.Text Int64)) `shouldBe` Left (TypeMismatch "Int64" "PsString")
 
     it "round-trips multi-chunk and heavily chunked lazy ByteString and lazy Text" $ do
       let lbs = BL.fromChunks ["hello ", "packstream ", "\x00\xFF"]
@@ -605,27 +637,48 @@ typeclassAndHelperTests = describe "PackStream instances, builders, and helpers"
       unpack' (pack' lt) `shouldBe` Right lt
       pack' lbs `shouldBe` pack' (BL.toStrict lbs)
       pack' lt `shouldBe` pack' (TL.toStrict lt)
+      BL.toStrict (BSB.toLazyByteString (packBuilder lbs)) `shouldBe` BL.toStrict (BSB.toLazyByteString (putPs (toPs lbs)))
+      BL.toStrict (BSB.toLazyByteString (packBuilder lt)) `shouldBe` BL.toStrict (BSB.toLazyByteString (putPs (toPs lt)))
       unpack' (pack' manyChunks) `shouldBe` Right manyChunks
 
-    it "packEither and packEither' agree with pack and pack'" $ do
+    it "packEither, packEither', and validatePsSizes agree with pack and pack'" $ do
       let sample = structure2 0x4E (PsInteger 99) (PsDictionary (HM.singleton "k" (PsString "v")))
+      validatePsSizes sample `shouldBe` Right ()
       packEither sample `shouldBe` Right (pack sample)
       packEither' sample `shouldBe` Right (pack' sample)
 
   describe "Decoding helpers and error rendering" $ do
-    it "with* helpers unwrap matching constructors and report TypeMismatch otherwise" $ do
+    it "with* helpers unwrap matching constructors, report TypeMismatch, and psTypeName covers all 9 types" $ do
       withNull "Null" (Right ()) PsNull `shouldBe` Right ()
       withNull "Null" (Right ()) (PsInteger 1) `shouldBe` Left (TypeMismatch "Null" "PsInteger")
       withBoolean "Bool" Right (PsBoolean True) `shouldBe` Right True
+      withBoolean "Bool" Right PsNull `shouldBe` Left (TypeMismatch "Bool" "PsNull")
       withInteger "Int" Right (PsInteger 7) `shouldBe` Right 7
+      withInteger "Int" Right PsNull `shouldBe` Left (TypeMismatch "Int" "PsNull")
       withFloat "Float" Right (PsFloat 2.5) `shouldBe` Right 2.5
+      withFloat "Float" Right PsNull `shouldBe` Left (TypeMismatch "Float" "PsNull")
       withBytes "Bytes" Right (PsBytes "ab") `shouldBe` Right "ab"
+      withBytes "Bytes" Right PsNull `shouldBe` Left (TypeMismatch "Bytes" "PsNull")
       withString "String" Right (PsString "cd") `shouldBe` Right "cd"
+      withString "String" Right PsNull `shouldBe` Left (TypeMismatch "String" "PsNull")
       withList "List" (Right . V.length) (PsList (V.singleton PsNull)) `shouldBe` Right 1
+      withList "List" (Right . V.length) PsNull `shouldBe` Left (TypeMismatch "List" "PsNull")
       withDictionary "Dict" (Right . HM.size) (PsDictionary HM.empty) `shouldBe` Right 0
+      withDictionary "Dict" (Right . HM.size) PsNull `shouldBe` Left (TypeMismatch "Dict" "PsNull")
       withStructure "Struct" (\t fs -> Right (t, V.length fs)) (structure1 0x44 (PsInteger 1))
         `shouldBe` Right (0x44, 1)
-      psTypeName (structure0 0x4E) `shouldBe` "PsStructure(0x4E)"
+      withStructure "Struct" (\t fs -> Right (t, V.length fs)) PsNull
+        `shouldBe` Left (TypeMismatch "Struct" "PsNull")
+      (typeMismatch "Custom" (PsBoolean False) :: Either PackStreamError ())
+        `shouldBe` Left (TypeMismatch "Custom" "PsBoolean")
+      map psTypeName
+        [ PsNull, PsBoolean True, PsInteger 0, PsFloat 0.0, PsBytes BS.empty
+        , PsString "", PsList V.empty, PsDictionary HM.empty, structure0 0x4E
+        ]
+        `shouldBe`
+        [ "PsNull", "PsBoolean", "PsInteger", "PsFloat", "PsBytes"
+        , "PsString", "PsList", "PsDictionary", "PsStructure(0x4E)"
+        ]
 
     it "withTaggedStructure and decodeField1 check tag and arity precisely" $ do
       let datePs = structure1 0x44 (PsInteger 19737)

@@ -11,6 +11,39 @@
 -- Use 'pack', 'pack'', 'packBuilder', 'packEither', and 'packEither'' to
 -- encode values, and 'unpack', 'unpack'', 'unpackWith', and 'unpackWith'' to
 -- decode them with bounded nesting depth and strict wire validation.
+--
+-- === Quick start
+--
+-- @
+-- import Data.Int (Int64)
+-- import Data.PackStream
+-- import qualified Data.HashMap.Strict as HM
+-- import Data.Text (Text)
+-- import qualified Data.Text.IO as TIO
+-- import qualified Data.Vector as V
+--
+-- -- Encode and decode a dictionary
+-- let bytes = pack' (PsDictionary (HM.fromList [("name", PsString \"Alice\"), ("age", PsInteger 30)]))
+-- case unpack' bytes of
+--   Right (val :: Ps) -> print val
+--   Left err          -> TIO.putStrLn (renderPackStreamError err)
+--
+-- -- Custom record backed by a PackStream dictionary
+-- data Person = Person { name :: Text, age :: Int64 }
+--
+-- instance PackStream Person where
+--   toPs Person{name, age} = PsDictionary (HM.fromList [("name", toPs name), ("age", toPs age)])
+--   fromPs = withDictionary \"Person\" $ \\m ->
+--     Person \<$\> lookupRequired "name" m \<*\> lookupRequired "age" m
+--
+-- -- Custom tagged structure (guaranteed 0..15 fields at construction time)
+-- newtype MyDate = MyDate Int64
+--
+-- instance PackStream MyDate where
+--   toPs (MyDate d) = structure1 0x44 (toPs d)
+--   fromPs = withTaggedStructure \"MyDate\" 0x44 1 $ \\fs ->
+--     MyDate \<$\> fromPs (fs V.! 0)
+-- @
 module Data.PackStream
   ( -- * Encoding
     pack

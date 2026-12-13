@@ -32,6 +32,7 @@ import qualified Data.ByteString                as BS
 import qualified Data.ByteString.Builder        as BSB
 import qualified Data.ByteString.Builder.Extra  as BSBE
 import qualified Data.ByteString.Lazy           as BL
+import qualified Data.Foldable                  as F
 import           Data.Int                       (Int64)
 import           Data.PackStream.Error          (PackStreamError (..))
 import           Data.PackStream.Internal.Tags
@@ -119,13 +120,9 @@ putText t = putStringHeader (fromIntegral (TF.lengthWord8 t)) <> TE.encodeUtf8Bu
 -- using constant stack space to sum chunk byte lengths.
 putLazyText :: TL.Text -> BSB.Builder
 putLazyText lt =
-  let !len64 = sumChunkBytes 0 (TL.toChunks lt)
+  let !len64 = F.foldl' (\acc c -> acc + fromIntegral (TF.lengthWord8 c)) (0 :: Int64) (TL.toChunks lt)
   in putStringHeader len64
        <> TL.foldrChunks (\c rest -> TE.encodeUtf8Builder c <> rest) mempty lt
-  where
-    sumChunkBytes :: Int64 -> [T.Text] -> Int64
-    sumChunkBytes !acc []      = acc
-    sumChunkBytes acc (c : cs) = sumChunkBytes (acc + fromIntegral (TF.lengthWord8 c)) cs
 
 -- | Encode a PackStream byte-array header (@BYTES_8@, @BYTES_16@, or @BYTES_32@).
 putBytesHeader :: Int64 -> BSB.Builder
@@ -136,34 +133,28 @@ putBytesHeader len
   | otherwise                   = BSB.word8 TAG_BYTES_32 <> BSB.word32BE (fromIntegral len)
 {-# INLINE putBytesHeader #-}
 
+putTinyOrSizedHeader :: T.Text -> Word8 -> Word8 -> Word8 -> Word8 -> Int64 -> BSB.Builder
+putTinyOrSizedHeader kind tinyBase tag8 tag16 tag32 len
+  | exceedsPackStreamSize64 len = throw (SizeLimitExceeded kind len)
+  | len <= 0x0F                 = BSB.word8 (tinyBase .|. fromIntegral len)
+  | len <= 0xFF                 = BSB.word8 tag8 <> BSB.word8 (fromIntegral len)
+  | len <= 0xFFFF               = BSB.word8 tag16 <> BSB.word16BE (fromIntegral len)
+  | otherwise                   = BSB.word8 tag32 <> BSB.word32BE (fromIntegral len)
+{-# INLINE putTinyOrSizedHeader #-}
+
 -- | Encode a PackStream string header (@TINY_STRING@, @STRING_8@, @STRING_16@, or @STRING_32@).
 putStringHeader :: Int64 -> BSB.Builder
-putStringHeader len
-  | exceedsPackStreamSize64 len = throw (SizeLimitExceeded "PsString" len)
-  | len <= 0x0F                 = BSB.word8 (TAG_TINY_STRING_BASE .|. fromIntegral len)
-  | len <= 0xFF                 = BSB.word8 TAG_STRING_8 <> BSB.word8 (fromIntegral len)
-  | len <= 0xFFFF               = BSB.word8 TAG_STRING_16 <> BSB.word16BE (fromIntegral len)
-  | otherwise                   = BSB.word8 TAG_STRING_32 <> BSB.word32BE (fromIntegral len)
+putStringHeader = putTinyOrSizedHeader "PsString" TAG_TINY_STRING_BASE TAG_STRING_8 TAG_STRING_16 TAG_STRING_32
 {-# INLINE putStringHeader #-}
 
 -- | Encode a PackStream list header (@TINY_LIST@, @LIST_8@, @LIST_16@, or @LIST_32@).
 putListHeader :: Int -> BSB.Builder
-putListHeader len
-  | exceedsPackStreamSize len = throw (SizeLimitExceeded "PsList" (fromIntegral len))
-  | len <= 0x0F               = BSB.word8 (TAG_TINY_LIST_BASE .|. fromIntegral len)
-  | len <= 0xFF               = BSB.word8 TAG_LIST_8 <> BSB.word8 (fromIntegral len)
-  | len <= 0xFFFF             = BSB.word8 TAG_LIST_16 <> BSB.word16BE (fromIntegral len)
-  | otherwise                 = BSB.word8 TAG_LIST_32 <> BSB.word32BE (fromIntegral len)
+putListHeader = putTinyOrSizedHeader "PsList" TAG_TINY_LIST_BASE TAG_LIST_8 TAG_LIST_16 TAG_LIST_32 . fromIntegral
 {-# INLINE putListHeader #-}
 
 -- | Encode a PackStream dictionary header (@TINY_DICT@, @DICT_8@, @DICT_16@, or @DICT_32@).
 putDictHeader :: Int -> BSB.Builder
-putDictHeader len
-  | exceedsPackStreamSize len = throw (SizeLimitExceeded "PsDictionary" (fromIntegral len))
-  | len <= 0x0F               = BSB.word8 (TAG_TINY_DICT_BASE .|. fromIntegral len)
-  | len <= 0xFF               = BSB.word8 TAG_DICT_8 <> BSB.word8 (fromIntegral len)
-  | len <= 0xFFFF             = BSB.word8 TAG_DICT_16 <> BSB.word16BE (fromIntegral len)
-  | otherwise                 = BSB.word8 TAG_DICT_32 <> BSB.word32BE (fromIntegral len)
+putDictHeader = putTinyOrSizedHeader "PsDictionary" TAG_TINY_DICT_BASE TAG_DICT_8 TAG_DICT_16 TAG_DICT_32 . fromIntegral
 {-# INLINE putDictHeader #-}
 
 -- | Encode a PackStream structure header (@0xB0..0xBF@ followed by the tag byte).

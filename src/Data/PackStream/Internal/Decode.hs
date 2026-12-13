@@ -145,6 +145,24 @@ decodePsWithDepth !maxDepth !bs
         Left err               -> Left err
         Right (Decoded txt next) -> Right (Decoded (PsString txt) next)
 
+    withLen8 :: Int -> (Word32 -> Int -> Either PackStreamError (Decoded a)) -> Either PackStreamError (Decoded a)
+    withLen8 !off k = case readWord8 off of
+      Left err               -> Left err
+      Right (Decoded n next) -> k (fromIntegral n) next
+    {-# INLINE withLen8 #-}
+
+    withLen16 :: Int -> (Word32 -> Int -> Either PackStreamError (Decoded a)) -> Either PackStreamError (Decoded a)
+    withLen16 !off k = case readWord16BE off of
+      Left err               -> Left err
+      Right (Decoded n next) -> k (fromIntegral n) next
+    {-# INLINE withLen16 #-}
+
+    withLen32 :: Int -> (Word32 -> Int -> Either PackStreamError (Decoded a)) -> Either PackStreamError (Decoded a)
+    withLen32 !off k = case readWord32BE off of
+      Left err               -> Left err
+      Right (Decoded n next) -> k n next
+    {-# INLINE withLen32 #-}
+
     decodeDictKey :: Int -> Either PackStreamError (Decoded T.Text)
     decodeDictKey !off =
       case readWord8 off of
@@ -153,17 +171,11 @@ decodePsWithDepth !maxDepth !bs
           | isTinyString tag ->
               decodeTextPayload (fromIntegral (tag .&. 0x0F)) afterTag
           | tag == TAG_STRING_8 ->
-              case readWord8 afterTag of
-                Left err             -> Left err
-                Right (Decoded n next) -> decodeTextPayload (fromIntegral n) next
+              withLen8 afterTag decodeTextPayload
           | tag == TAG_STRING_16 ->
-              case readWord16BE afterTag of
-                Left err             -> Left err
-                Right (Decoded n next) -> decodeTextPayload (fromIntegral n) next
+              withLen16 afterTag decodeTextPayload
           | tag == TAG_STRING_32 ->
-              case readWord32BE afterTag of
-                Left err             -> Left err
-                Right (Decoded n next) -> decodeTextPayload n next
+              withLen32 afterTag decodeTextPayload
           | isReservedTag tag ->
               Left (ReservedTag tag)
           | otherwise ->
@@ -303,52 +315,28 @@ decodePsWithDepth !maxDepth !bs
                       let !v = fromIntegral w :: Int64
                       in Right (Decoded (PsInteger v) next)
                 TAG_BYTES_8 ->
-                  case readWord8 afterTag of
-                    Left err             -> Left err
-                    Right (Decoded n next) -> decodeBytesPayload (fromIntegral n) next
+                  withLen8 afterTag decodeBytesPayload
                 TAG_BYTES_16 ->
-                  case readWord16BE afterTag of
-                    Left err             -> Left err
-                    Right (Decoded n next) -> decodeBytesPayload (fromIntegral n) next
+                  withLen16 afterTag decodeBytesPayload
                 TAG_BYTES_32 ->
-                  case readWord32BE afterTag of
-                    Left err             -> Left err
-                    Right (Decoded n next) -> decodeBytesPayload n next
+                  withLen32 afterTag decodeBytesPayload
                 TAG_STRING_8 ->
-                  case readWord8 afterTag of
-                    Left err             -> Left err
-                    Right (Decoded n next) -> decodeStringPayload (fromIntegral n) next
+                  withLen8 afterTag decodeStringPayload
                 TAG_STRING_16 ->
-                  case readWord16BE afterTag of
-                    Left err             -> Left err
-                    Right (Decoded n next) -> decodeStringPayload (fromIntegral n) next
+                  withLen16 afterTag decodeStringPayload
                 TAG_STRING_32 ->
-                  case readWord32BE afterTag of
-                    Left err             -> Left err
-                    Right (Decoded n next) -> decodeStringPayload n next
+                  withLen32 afterTag decodeStringPayload
                 TAG_LIST_8 ->
-                  case readWord8 afterTag of
-                    Left err             -> Left err
-                    Right (Decoded n next) -> decodeListPayload (fromIntegral n) next depth
+                  withLen8 afterTag (\n next -> decodeListPayload n next depth)
                 TAG_LIST_16 ->
-                  case readWord16BE afterTag of
-                    Left err             -> Left err
-                    Right (Decoded n next) -> decodeListPayload (fromIntegral n) next depth
+                  withLen16 afterTag (\n next -> decodeListPayload n next depth)
                 TAG_LIST_32 ->
-                  case readWord32BE afterTag of
-                    Left err             -> Left err
-                    Right (Decoded n next) -> decodeListPayload n next depth
+                  withLen32 afterTag (\n next -> decodeListPayload n next depth)
                 TAG_DICT_8 ->
-                  case readWord8 afterTag of
-                    Left err             -> Left err
-                    Right (Decoded n next) -> decodeDictPayload (fromIntegral n) next depth
+                  withLen8 afterTag (\n next -> decodeDictPayload n next depth)
                 TAG_DICT_16 ->
-                  case readWord16BE afterTag of
-                    Left err             -> Left err
-                    Right (Decoded n next) -> decodeDictPayload (fromIntegral n) next depth
+                  withLen16 afterTag (\n next -> decodeDictPayload n next depth)
                 TAG_DICT_32 ->
-                  case readWord32BE afterTag of
-                    Left err             -> Left err
-                    Right (Decoded n next) -> decodeDictPayload n next depth
+                  withLen32 afterTag (\n next -> decodeDictPayload n next depth)
                 _ ->
                   Left (ReservedTag tag)

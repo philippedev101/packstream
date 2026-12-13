@@ -298,10 +298,22 @@ validatePsSizes = \case
 
 -- | Conversion between Haskell values and PackStream v1 values.
 --
+-- Built-in instances exist for 'Ps', 'Bool', 'Int8', 'Int16', 'Int32',
+-- 'Int64', 'Int', 'Word8', 'Word16', 'Word32', 'Double', strict and lazy
+-- t'Data.ByteString.ByteString', strict and lazy t'Data.Text.Text', 'Maybe',
+-- t'Data.Vector.Vector', lists, t'Data.List.NonEmpty.NonEmpty', and strict
+-- t'Data.HashMap.Strict.HashMap' with t'Data.Text.Text' keys.
+--
 -- Note that 'String' intentionally has no 'PackStream' instance; use strict
 -- t'Data.Text.Text' or lazy t'Data.Text.Lazy.Text' for UTF-8 strings. Likewise,
 -- @Word64@, 'Word', and 'Integer' have no total instance because PackStream v1
 -- integers are strictly signed 64-bit ('Int64').
+--
+-- ==== Class law
+--
+-- Any custom 'toBuilder' override must emit the exact same wire bytes as
+-- @'putPs' . 'toPs'@ so that @pack@, @packBuilder@, and @packEither@ in
+-- "Data.PackStream" always agree.
 type PackStream :: Type -> Constraint
 class PackStream a where
   -- | Convert a value to its 'Ps' AST representation.
@@ -393,7 +405,8 @@ instance PackStream TL.Text where
   fromPs    = withString "Lazy Text" (Right . TL.fromStrict)
 
 -- | Maps 'Nothing' to 'PsNull' and @'Just' a@ to @'toPs' a@.
--- Note that nested @Maybe (Maybe a)@ collapses @Just Nothing@ to 'PsNull'.
+-- Note that nested @Maybe (Maybe a)@ collapses @Just Nothing@ to 'PsNull',
+-- and @Maybe Ps@ collapses @Just PsNull@ to 'Nothing' on decode.
 instance PackStream a => PackStream (Maybe a) where
   toPs      = maybe PsNull toPs
   toBuilder = maybe putNull toBuilder
