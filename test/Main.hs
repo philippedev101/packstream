@@ -5,7 +5,7 @@ import           Test.Sandwich
 
 import           Control.Exception                (ArithException(..), ErrorCall, evaluate, try)
 import           Control.Monad                    (forM_)
-import           Control.Monad.IO.Class           (MonadIO, liftIO)
+import           Control.Monad.IO.Class           (liftIO)
 import           Data.Int                         (Int64)
 import           Data.Kind                        (Type)
 import           Data.Word                        (Word8)
@@ -69,7 +69,7 @@ instance Arbitrary Ps where
     ]
 
 -- | Assert a QuickCheck result, failing the sandwich test on property failure.
-assertQC :: MonadIO m => QC.Result -> m ()
+assertQC :: QC.Result -> IO ()
 assertQC r
   | isSuccess r = pure ()
   | otherwise   = expectationFailure $ "QuickCheck: " <> show r
@@ -205,7 +205,7 @@ quickcheckTests = describe "QuickCheck: pack/unpack round-trip" $ do
   it "Ps round-trips through pack/unpack (1000 cases)" $ do
     r <- liftIO $ quickCheckWithResult stdArgs { maxSuccess = 1000 } $ \(ps :: Ps) ->
       unpack (pack ps) == Right ps
-    assertQC r
+    liftIO $ assertQC r
 
 
 -- = Wire-byte tests against PackStream v1 specification
@@ -548,7 +548,7 @@ auditRegressionTests = describe "PackStream audit regressions" $ do
             fits = sumI <= toInteger (maxBound :: Int64)
                    && sumI >= toInteger (minBound :: Int64)
         in not fits || (toPSInteger a + toPSInteger b == toPSInteger (a + b))
-      assertQC r
+      liftIO $ assertQC r
 
     it "multiplication agrees with Int64 widening on 1000 random pairs" $ do
       r <- liftIO $ quickCheckWithResult stdArgs { maxSuccess = 1000 } $ \(a :: Int64) (b :: Int64) ->
@@ -556,7 +556,7 @@ auditRegressionTests = describe "PackStream audit regressions" $ do
             fits = prod <= toInteger (maxBound :: Int64)
                    && prod >= toInteger (minBound :: Int64)
         in not fits || (toPSInteger a * toPSInteger b == toPSInteger (a * b))
-      assertQC r
+      liftIO $ assertQC r
 
   describe "9-tuple toBinary header" $ do
     it "round-trips 9-tuple through pack'/unpack' with list header 0x99" $ do
